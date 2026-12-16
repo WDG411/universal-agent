@@ -1,11 +1,15 @@
 package com.agentreact.android.voice
 
 import com.agentreact.android.core.network.PstnCallProposalResponse
+import com.agentreact.android.core.network.PstnCallRecord
+import com.agentreact.android.core.network.PstnCallTemplate
+import com.agentreact.android.core.network.PstnContact
 import com.agentreact.android.core.network.PstnDriverStatus
 import com.agentreact.android.core.network.PstnPersona
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -29,6 +33,10 @@ sealed interface PstnObserverEvent {
         val callId: String,
         val digit: String,
     ) : PstnObserverEvent
+    data class WhisperAck(
+        val text: String,
+        val speakNow: Boolean = false,
+    ) : PstnObserverEvent
     data class RemoteTranscript(val text: String) : PstnObserverEvent
     data class AssistantToken(val delta: String) : PstnObserverEvent
     data class TurnStart(val turnId: String?) : PstnObserverEvent
@@ -37,10 +45,17 @@ sealed interface PstnObserverEvent {
     data class Error(val message: String, val code: String? = null) : PstnObserverEvent
 }
 
+enum class PstnCaptionSpeaker {
+    REMOTE,
+    AI,
+    OWNER_WHISPER,
+}
+
 data class PstnCaptionLine(
     val id: Long,
     val isAi: Boolean,
     val text: String,
+    val speaker: PstnCaptionSpeaker = if (isAi) PstnCaptionSpeaker.AI else PstnCaptionSpeaker.REMOTE,
 )
 
 data class PstnMonitorUiState(
@@ -55,9 +70,16 @@ data class PstnMonitorUiState(
     val driverStatus: PstnDriverStatus? = null,
     val statusDetail: String = "",
     val persona: PstnPersona = PstnPersona(),
+    val personas: List<PstnPersona> = emptyList(),
+    val selectedPersonaId: String? = null,
+    val templates: List<PstnCallTemplate> = emptyList(),
+    val contacts: List<PstnContact> = emptyList(),
+    val recentCalls: List<PstnCallRecord> = emptyList(),
     val isLoadingPersona: Boolean = false,
     val isSavingPersona: Boolean = false,
+    val isSavingAsset: Boolean = false,
     val personaStatusMessage: String? = null,
+    val assetStatusMessage: String? = null,
     val isPreparing: Boolean = false,
     val pendingProposal: PstnCallProposalResponse? = null,
     val isStartingCall: Boolean = false,
@@ -71,6 +93,7 @@ data class PstnMonitorUiState(
     val callPhase: String = "idle", // idle | dialing | ringing | active | human_takeover | ended | failed
     val endReason: String = "",
     val humanTakeover: Boolean = false,
+    val isSendingWhisper: Boolean = false,
     val elapsedSeconds: Int = 0,
     val captions: List<PstnCaptionLine> = emptyList(),
     val dtmfHistory: List<String> = emptyList(),
@@ -89,6 +112,7 @@ interface PstnObserverTransport {
     )
     fun sendTakeover(active: Boolean)
     fun sendDtmf(digits: String)
+    fun sendWhisper(text: String, speakNow: Boolean = false)
     fun sendHangup(reason: String = "user_hangup")
     fun setTakeoverAudioActive(active: Boolean)
     fun close()
@@ -108,6 +132,12 @@ object PstnCallSignalingParser {
     fun encodeDtmf(digits: String): JsonObject = buildJsonObject {
         put("type", JsonPrimitive("send_dtmf"))
         put("digits", JsonPrimitive(digits))
+    }
+
+    fun encodeWhisper(text: String, speakNow: Boolean = false): JsonObject = buildJsonObject {
+        put("type", JsonPrimitive("whisper_hint"))
+        put("text", JsonPrimitive(text))
+        put("speak_now", JsonPrimitive(speakNow))
     }
 
     fun encodeHangup(reason: String = "user_hangup"): JsonObject = buildJsonObject {
@@ -143,6 +173,15 @@ object PstnCallSignalingParser {
             val digit = obj["digit"]?.jsonPrimitive?.contentOrNull.orEmpty()
             if (digit.isNotEmpty()) {
                 return PstnObserverEvent.DtmfSent(callId = callId, digit = digit)
+            }
+        }
+
+        root["whisper_ack"]?.let { elem ->
+            val obj = runCatching { elem.jsonObject }.getOrNull() ?: return null
+            val text = obj["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val speakNow = obj["speak_now"]?.jsonPrimitive?.booleanOrNull ?: false
+            if (text.isNotBlank()) {
+                return PstnObserverEvent.WhisperAck(text = text, speakNow = speakNow)
             }
         }
 

@@ -1,7 +1,6 @@
 package com.agentreact.android.ui.voice
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Dialpad
@@ -30,9 +31,12 @@ import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,6 +55,7 @@ import com.agentreact.android.ui.theme.FlInnerShape
 import com.agentreact.android.ui.theme.FlPillShape
 import com.agentreact.android.ui.theme.FlStatusPill
 import com.agentreact.android.voice.PstnCaptionLine
+import com.agentreact.android.voice.PstnCaptionSpeaker
 import com.agentreact.android.voice.PstnMonitorUiState
 
 @Composable
@@ -59,10 +64,13 @@ fun PstnCallMonitorOverlay(
     voiceLabel: String,
     onToggleTakeover: () -> Unit,
     onSendDtmf: (String) -> Unit,
+    onSendWhisper: (text: String, speakNow: Boolean) -> Unit,
     onHangUp: () -> Unit,
     onDismissEnded: () -> Unit,
 ) {
     var showKeypad by remember { mutableStateOf(false) }
+    var whisperText by remember { mutableStateOf("") }
+    var whisperSpeakNow by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(uiState.captions.size, uiState.captions.lastOrNull()?.text?.length) {
@@ -72,6 +80,7 @@ fun PstnCallMonitorOverlay(
     }
 
     val isEnded = uiState.callPhase == "ended" || uiState.callPhase == "failed"
+    val canWhisper = !isEnded && !uiState.humanTakeover && uiState.callPhase == "active"
     val phaseLabel = when (uiState.callPhase) {
         "dialing" -> "正在发起呼叫…"
         "ringing" -> "对方振铃中（AI 静默等待接听）"
@@ -97,6 +106,7 @@ fun PstnCallMonitorOverlay(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -148,57 +158,80 @@ fun PstnCallMonitorOverlay(
                     },
                 )
 
-                Surface(
-                    shape = FlInnerShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = "任务目标：${uiState.objective}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
-                }
-
-                if (uiState.driverKind == "bluez_hfp" && !isEnded) {
+                if (uiState.objective.isNotBlank()) {
                     Surface(
                         shape = FlInnerShape,
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "任务：${uiState.objective}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+
+                if (uiState.driverKind == "bluez_hfp" && uiState.humanTakeover && !isEnded) {
+                    Surface(
+                        shape = FlInnerShape,
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.BluetoothAudio,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.size(18.dp),
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (uiState.humanTakeover) {
-                                    "已切回手机听筒/免提，请直接对手机说话；点「交回 AI」可恢复代聊。"
-                                } else {
-                                    "蓝牙免提代聊中（音色：$voiceLabel）。看字幕监看，随时点「我来接管」亲口接话。"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                text = "已释放蓝牙音频到本机听筒，请直接对着手机讲话。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
                             )
                         }
                     }
                 }
+
+                if (isEnded && uiState.endReason.isNotBlank()) {
+                    Surface(
+                        shape = FlInnerShape,
+                        color = if (uiState.callPhase == "failed") {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = uiState.endReason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (uiState.callPhase == "failed") {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
             }
 
-            // 中央：双端实时对话字幕流
+            // 中部：实时三方对话字幕流（含机主耳语提示）
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .weight(1f)
+                    .fillMaxWidth()
                     .padding(vertical = 10.dp),
             ) {
                 if (uiState.captions.isEmpty()) {
@@ -210,12 +243,12 @@ fun PstnCallMonitorOverlay(
                         Icon(
                             imageVector = Icons.Rounded.PhoneInTalk,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
                             modifier = Modifier.size(36.dp),
                         )
                         Text(
                             text = if (isEnded) {
-                                uiState.endReason.ifBlank { "通话已结束，摘要已归档至会话" }
+                                "本次通话暂无语音字幕记录"
                             } else {
                                 "等待对方接听，接通后将在此实时显示双方对话字幕…"
                             },
@@ -242,7 +275,7 @@ fun PstnCallMonitorOverlay(
                 }
             }
 
-            // 底部：DTMF 键盘 + 控制按钮栏
+            // 底部：耳语提词 + DTMF 键盘 + 控制按钮栏
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth(),
@@ -260,6 +293,23 @@ fun PstnCallMonitorOverlay(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         )
                     }
+                }
+
+                if (canWhisper) {
+                    PstnWhisperInputBar(
+                        text = whisperText,
+                        speakNow = whisperSpeakNow,
+                        isSending = uiState.isSendingWhisper,
+                        onTextChange = { whisperText = it },
+                        onToggleSpeakNow = { whisperSpeakNow = !whisperSpeakNow },
+                        onSend = {
+                            val trimmed = whisperText.trim()
+                            if (trimmed.isNotEmpty()) {
+                                onSendWhisper(trimmed, whisperSpeakNow)
+                                whisperText = ""
+                            }
+                        },
+                    )
                 }
 
                 if (showKeypad && !isEnded) {
@@ -349,45 +399,133 @@ fun PstnCallMonitorOverlay(
 }
 
 @Composable
+private fun PstnWhisperInputBar(
+    text: String,
+    speakNow: Boolean,
+    isSending: Boolean,
+    onTextChange: (String) -> Unit,
+    onToggleSpeakNow: () -> Unit,
+    onSend: () -> Unit,
+) {
+    Surface(
+        shape = FlInnerShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "耳语提词（仅分身可见，对方听不到）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                FilterChip(
+                    selected = speakNow,
+                    onClick = onToggleSpeakNow,
+                    label = {
+                        Text(
+                            text = if (speakNow) "立即转达" else "下轮融入",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    },
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = onTextChange,
+                    placeholder = { Text("例如：同意改七点，要靠窗") },
+                    singleLine = true,
+                    shape = FlInnerShape,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = onSend,
+                    enabled = !isSending && text.isNotBlank(),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "发送耳语提词",
+                        tint = if (!isSending && text.isNotBlank()) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PstnCaptionBubble(
     line: PstnCaptionLine,
     contactName: String,
     voiceLabel: String,
 ) {
+    val arrangement = when (line.speaker) {
+        PstnCaptionSpeaker.REMOTE -> Arrangement.Start
+        PstnCaptionSpeaker.AI, PstnCaptionSpeaker.OWNER_WHISPER -> Arrangement.End
+    }
+    val containerColor = when (line.speaker) {
+        PstnCaptionSpeaker.REMOTE -> MaterialTheme.colorScheme.surfaceContainerHigh
+        PstnCaptionSpeaker.AI -> MaterialTheme.colorScheme.primaryContainer
+        PstnCaptionSpeaker.OWNER_WHISPER -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.78f)
+    }
+    val labelText = when (line.speaker) {
+        PstnCaptionSpeaker.REMOTE -> contactName.ifBlank { "对方" }
+        PstnCaptionSpeaker.AI -> "我（分身 · $voiceLabel）"
+        PstnCaptionSpeaker.OWNER_WHISPER -> "机主耳语提词"
+    }
+    val labelColor = when (line.speaker) {
+        PstnCaptionSpeaker.REMOTE -> MaterialTheme.colorScheme.primary
+        PstnCaptionSpeaker.AI -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+        PstnCaptionSpeaker.OWNER_WHISPER -> MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+    }
+    val bodyColor = when (line.speaker) {
+        PstnCaptionSpeaker.REMOTE -> MaterialTheme.colorScheme.onSurface
+        PstnCaptionSpeaker.AI -> MaterialTheme.colorScheme.onPrimaryContainer
+        PstnCaptionSpeaker.OWNER_WHISPER -> MaterialTheme.colorScheme.onTertiaryContainer
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (line.isAi) Arrangement.End else Arrangement.Start,
+        horizontalArrangement = arrangement,
     ) {
         Surface(
             shape = FlInnerShape,
-            color = if (line.isAi) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerHigh
-            },
+            color = containerColor,
             border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
             modifier = Modifier.fillMaxWidth(0.84f),
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                 Text(
-                    text = if (line.isAi) "我（分身 · $voiceLabel）" else contactName.ifBlank { "对方" },
+                    text = labelText,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (line.isAi) {
-                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
+                    color = labelColor,
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = line.text,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = if (line.isAi) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
+                    color = bodyColor,
                 )
             }
         }

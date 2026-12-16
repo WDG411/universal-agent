@@ -64,12 +64,88 @@ data class PstnPersona(
 
 @Serializable
 data class PstnPersonaSaveRequest(
+    val id: String? = null,
     val name: String = "默认分身",
     @SerialName("self_name") val selfName: String = "",
     @SerialName("speaking_style") val speakingStyle: String = "",
     val background: String = "",
     @SerialName("default_voice_id") val defaultVoiceId: String = "",
     @SerialName("default_speed") val defaultSpeed: Float = 1.0f,
+    @SerialName("is_default") val isDefault: Boolean = true,
+)
+
+@Serializable
+data class PstnCallTemplate(
+    val id: String = "",
+    val title: String = "",
+    @SerialName("objective_template") val objectiveTemplate: String = "",
+    @SerialName("opening_line_template") val openingLineTemplate: String = "",
+    @SerialName("extra_context") val extraContext: String = "",
+    @SerialName("persona_id") val personaId: String? = null,
+    @SerialName("sort_order") val sortOrder: Int = 0,
+    @SerialName("updated_at") val updatedAt: String = "",
+)
+
+@Serializable
+data class PstnTemplateSaveRequest(
+    val id: String? = null,
+    val title: String,
+    @SerialName("objective_template") val objectiveTemplate: String,
+    @SerialName("opening_line_template") val openingLineTemplate: String = "",
+    @SerialName("extra_context") val extraContext: String = "",
+    @SerialName("persona_id") val personaId: String? = null,
+    @SerialName("sort_order") val sortOrder: Int = 0,
+)
+
+@Serializable
+data class PstnContact(
+    val id: String = "",
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("phone_number") val phoneNumber: String = "",
+    val relationship: String = "",
+    @SerialName("preferred_persona_id") val preferredPersonaId: String? = null,
+    val notes: String = "",
+    @SerialName("call_count") val callCount: Int = 0,
+    @SerialName("last_called_at") val lastCalledAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String = "",
+)
+
+@Serializable
+data class PstnContactSaveRequest(
+    val id: String? = null,
+    @SerialName("display_name") val displayName: String,
+    @SerialName("phone_number") val phoneNumber: String,
+    val relationship: String = "",
+    @SerialName("preferred_persona_id") val preferredPersonaId: String? = null,
+    val notes: String = "",
+)
+
+@Serializable
+data class PstnDeleteIdRequest(
+    val id: String,
+)
+
+@Serializable
+data class PstnCallRecord(
+    val id: String = "",
+    @SerialName("proposal_id") val proposalId: String = "",
+    @SerialName("call_id") val callId: String? = null,
+    @SerialName("thread_id") val threadId: String? = null,
+    @SerialName("phone_number") val phoneNumber: String = "",
+    @SerialName("contact_name") val contactName: String = "",
+    val objective: String = "",
+    @SerialName("opening_line") val openingLine: String = "",
+    @SerialName("opening_line_source") val openingLineSource: String = "",
+    @SerialName("driver_kind") val driverKind: String = "",
+    val status: String = "",
+    @SerialName("end_reason") val endReason: String = "",
+    val summary: String = "",
+    @SerialName("dtmf_history") val dtmfHistory: String = "",
+    @SerialName("human_takeover_used") val humanTakeoverUsed: Boolean = false,
+    @SerialName("turn_count") val turnCount: Int = 0,
+    @SerialName("duration_ms") val durationMs: Long = 0L,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("ended_at") val endedAt: String? = null,
 )
 
 @Serializable
@@ -88,6 +164,7 @@ data class PstnCallPrepareRequest(
     @SerialName("voice_id") val voiceId: String? = null,
     val speed: Float = 1.0f,
     @SerialName("thread_id") val threadId: String? = null,
+    @SerialName("persona_id") val personaId: String? = null,
 )
 
 @Serializable
@@ -139,6 +216,13 @@ data class PstnTakeoverRequest(
 data class PstnDtmfRequest(
     @SerialName("call_id") val callId: String,
     val digits: String,
+)
+
+@Serializable
+data class PstnWhisperRequest(
+    @SerialName("call_id") val callId: String,
+    val text: String,
+    @SerialName("speak_now") val speakNow: Boolean = false,
 )
 
 @Serializable

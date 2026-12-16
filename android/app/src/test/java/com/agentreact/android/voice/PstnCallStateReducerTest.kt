@@ -68,7 +68,7 @@ class PstnCallStateReducerTest {
     }
 
     @Test
-    fun humanizesUnansweredTimeoutReason() {
+    fun humanizesUnansweredTimeoutAndVoicemailReasons() {
         val ended = PstnCallStateReducer.reduce(
             dialingState(),
             PstnObserverEvent.CallStateChanged(
@@ -78,5 +78,30 @@ class PstnCallStateReducerTest {
             ),
         )
         assertEquals("响铃超时无人接听，已自动挂机", ended.state.ui.endReason)
+
+        val vmEnded = PstnCallStateReducer.reduce(
+            dialingState(),
+            PstnObserverEvent.CallStateChanged(
+                callId = "call_1",
+                state = "ended",
+                reason = "voicemail",
+            ),
+        )
+        assertEquals("遇到语音信箱或对方 AI 秘书，已自动挂机", vmEnded.state.ui.endReason)
+    }
+
+    @Test
+    fun appendsOwnerWhisperCaptionDistinctFromAiAndRemote() {
+        val active = PstnCallStateReducer.reduce(
+            dialingState(),
+            PstnObserverEvent.CallStateChanged(callId = "call_1", state = "active"),
+        ).state
+        val afterWhisper = PstnCallStateReducer.reduce(
+            active,
+            PstnObserverEvent.WhisperAck(text = "同意改七点", speakNow = true),
+        ).state
+        assertEquals(1, afterWhisper.ui.captions.size)
+        assertEquals(PstnCaptionSpeaker.OWNER_WHISPER, afterWhisper.ui.captions.first().speaker)
+        assertEquals("同意改七点（立即转达）", afterWhisper.ui.captions.first().text)
     }
 }

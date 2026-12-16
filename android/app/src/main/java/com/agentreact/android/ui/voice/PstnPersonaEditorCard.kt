@@ -15,14 +15,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -47,37 +51,62 @@ private val STYLE_PRESETS = listOf(
     "礼貌客气",
     "干脆直接",
     "熟人自然",
+    "商务正式",
 )
 
 @Composable
 internal fun PstnPersonaEditorCard(
     persona: PstnPersona,
+    personas: List<PstnPersona>,
+    selectedPersonaId: String?,
     isLoading: Boolean,
     isSaving: Boolean,
     statusMessage: String?,
-    onSave: (selfName: String, speakingStyle: String, background: String) -> Unit,
+    onSelectPersona: (String?) -> Unit,
+    onSave: (
+        id: String?,
+        name: String,
+        selfName: String,
+        speakingStyle: String,
+        background: String,
+        isDefault: Boolean,
+    ) -> Unit,
+    onDelete: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    var selfName by remember(persona.selfName, persona.updatedAt) { mutableStateOf(persona.selfName) }
-    var speakingStyle by remember(persona.speakingStyle, persona.updatedAt) {
-        mutableStateOf(persona.speakingStyle)
+    var creatingNew by remember { mutableStateOf(false) }
+
+    val editKey = if (creatingNew) "new" else "${persona.id}_${persona.updatedAt}"
+    var profileName by remember(editKey) {
+        mutableStateOf(if (creatingNew) "" else persona.name.ifBlank { "默认分身" })
     }
-    var background by remember(persona.background, persona.updatedAt) {
-        mutableStateOf(persona.background)
+    var selfName by remember(editKey) {
+        mutableStateOf(if (creatingNew) persona.selfName else persona.selfName)
+    }
+    var speakingStyle by remember(editKey) {
+        mutableStateOf(if (creatingNew) "" else persona.speakingStyle)
+    }
+    var background by remember(editKey) {
+        mutableStateOf(if (creatingNew) persona.background else persona.background)
+    }
+    var isDefault by remember(editKey) {
+        mutableStateOf(if (creatingNew) personas.isEmpty() else persona.isDefault)
     }
 
-    val isDirty = selfName.trim() != persona.selfName.trim() ||
+    val isDirty = creatingNew ||
+        profileName.trim() != persona.name.trim() ||
+        selfName.trim() != persona.selfName.trim() ||
         speakingStyle.trim() != persona.speakingStyle.trim() ||
-        background.trim() != persona.background.trim()
+        background.trim() != persona.background.trim() ||
+        isDefault != persona.isDefault
 
     val summaryText = buildString {
         val parts = mutableListOf<String>()
+        if (persona.name.isNotBlank()) parts += persona.name.trim()
         if (persona.selfName.isNotBlank()) parts += persona.selfName.trim()
         if (persona.speakingStyle.isNotBlank()) parts += persona.speakingStyle.trim()
         if (parts.isEmpty() && persona.background.isBlank()) {
             append("未填写 · 点击设定自称、说话风格与常用背景")
-        } else if (parts.isEmpty()) {
-            append("已填个人背景 · 点击查看或修改")
         } else {
             append(parts.joinToString(" · "))
             if (persona.background.isNotBlank()) append(" · 已填背景")
@@ -108,7 +137,7 @@ internal fun PstnPersonaEditorCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "本人分身档案（第一人称人设）",
+                        text = "本人分身档案（多套人设可切换）",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -127,6 +156,33 @@ internal fun PstnPersonaEditorCard(
                 )
             }
 
+            if (personas.size > 1 && !expanded) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    personas.forEach { item ->
+                        val selected = item.id != null && item.id == selectedPersonaId
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                creatingNew = false
+                                onSelectPersona(item.id)
+                            },
+                            label = {
+                                Text(
+                                    text = item.name.ifBlank { "默认分身" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
             AnimatedVisibility(visible = expanded) {
                 Column(
                     modifier = Modifier
@@ -134,15 +190,66 @@ internal fun PstnPersonaEditorCard(
                         .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    OutlinedTextField(
-                        value = selfName,
-                        onValueChange = { selfName = it },
-                        label = { Text("我的自称") },
-                        placeholder = { Text("例如：王先生 / 小王") },
-                        singleLine = true,
-                        shape = FlInnerShape,
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        personas.forEach { item ->
+                            val selected = !creatingNew && item.id != null && item.id == selectedPersonaId
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    creatingNew = false
+                                    onSelectPersona(item.id)
+                                },
+                                label = {
+                                    Text(
+                                        text = if (item.isDefault) "${item.name.ifBlank { "默认分身" }} · 默认" else item.name.ifBlank { "分身" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                },
+                            )
+                        }
+                        FilterChip(
+                            selected = creatingNew,
+                            onClick = { creatingNew = true },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            },
+                            label = { Text("新建分身", style = MaterialTheme.typography.labelSmall) },
+                        )
+                    }
+
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = profileName,
+                            onValueChange = { profileName = it },
+                            label = { Text("分身名称") },
+                            placeholder = { Text("如：日常随和 / 商务正式") },
+                            singleLine = true,
+                            shape = FlInnerShape,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedTextField(
+                            value = selfName,
+                            onValueChange = { selfName = it },
+                            label = { Text("我的自称") },
+                            placeholder = { Text("王先生 / 小王") },
+                            singleLine = true,
+                            shape = FlInnerShape,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -181,7 +288,7 @@ internal fun PstnPersonaEditorCard(
                         label = { Text("个人背景与常用信息") },
                         placeholder = { Text("例如：住润园3栋2单元，工作日白天上班，快递默认放门口别按门铃") },
                         minLines = 2,
-                        maxLines = 5,
+                        maxLines = 4,
                         shape = FlInnerShape,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -190,19 +297,54 @@ internal fun PstnPersonaEditorCard(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        if (!statusMessage.isNullOrBlank()) {
-                            Text(
-                                text = statusMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.weight(1f),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(FlInnerShape)
+                                .clickable { isDefault = !isDefault }
+                                .padding(end = 8.dp),
+                        ) {
+                            Checkbox(
+                                checked = isDefault,
+                                onCheckedChange = { isDefault = it },
+                                modifier = Modifier.size(32.dp),
                             )
-                        } else {
-                            Spacer(modifier = Modifier.weight(1f))
+                            Text(
+                                text = "设为默认",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
+
+                        if (!creatingNew && personas.size > 1 && !persona.id.isNullOrBlank()) {
+                            IconButton(
+                                onClick = { persona.id?.let(onDelete) },
+                                enabled = !isSaving,
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "删除分身",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+
                         Button(
-                            onClick = { onSave(selfName, speakingStyle, background) },
-                            enabled = !isSaving && isDirty,
+                            onClick = {
+                                onSave(
+                                    if (creatingNew) null else persona.id,
+                                    profileName,
+                                    selfName,
+                                    speakingStyle,
+                                    background,
+                                    isDefault,
+                                )
+                                creatingNew = false
+                            },
+                            enabled = !isSaving && isDirty && profileName.isNotBlank(),
                             shape = FlPillShape,
                         ) {
                             if (isSaving) {
@@ -219,8 +361,16 @@ internal fun PstnPersonaEditorCard(
                                 )
                             }
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (isSaving) "保存中…" else "保存分身档案")
+                            Text(if (isSaving) "保存中…" else if (creatingNew) "创建分身" else "保存分身")
                         }
+                    }
+
+                    if (!statusMessage.isNullOrBlank()) {
+                        Text(
+                            text = statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                     }
                     Spacer(modifier = Modifier.height(2.dp))
                 }

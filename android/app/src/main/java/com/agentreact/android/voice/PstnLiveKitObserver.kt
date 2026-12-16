@@ -140,6 +140,10 @@ class PstnLiveKitObserver(
         publishJson(PstnCallSignalingParser.encodeDtmf(digits))
     }
 
+    override fun sendWhisper(text: String, speakNow: Boolean) {
+        publishJson(PstnCallSignalingParser.encodeWhisper(text, speakNow))
+    }
+
     override fun sendHangup(reason: String) {
         publishJson(PstnCallSignalingParser.encodeHangup(reason))
     }

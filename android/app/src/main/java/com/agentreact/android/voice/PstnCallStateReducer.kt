@@ -37,6 +37,7 @@ object PstnCallStateReducer {
         "no_answer_or_rejected" -> "对方未接听或拒接"
         "no_answer_timeout" -> "响铃超时无人接听，已自动挂机"
         "carrier_no_answer" -> "运营商提示无人接听/关机/占线，已自动挂机"
+        "voicemail" -> "遇到语音信箱或对方 AI 秘书，已自动挂机"
         "remote_or_local_hangup" -> "通话已挂断"
         "max_duration_exceeded" -> "已达 15 分钟安全时长上限"
         "bluetooth_disconnected", "rfcomm_closed" -> "蓝牙连接已断开"
@@ -96,10 +97,29 @@ object PstnCallStateReducer {
                 )
             }
 
+            is PstnObserverEvent.WhisperAck -> {
+                if (isTerminalPhase(phase)) return PstnReduceResult(current)
+                val suffix = if (event.speakNow) "（立即转达）" else "（下轮融入）"
+                val labelText = "${event.text.trim()}$suffix"
+                PstnReduceResult(
+                    appendCaption(
+                        current = current,
+                        speaker = PstnCaptionSpeaker.OWNER_WHISPER,
+                        text = labelText,
+                    ),
+                )
+            }
+
             is PstnObserverEvent.RemoteTranscript -> {
                 if (isTerminalPhase(phase)) return PstnReduceResult(current)
                 val flushed = flushAssistantBuffer(current)
-                PstnReduceResult(appendCaption(flushed, isAi = false, text = event.text))
+                PstnReduceResult(
+                    appendCaption(
+                        current = flushed,
+                        speaker = PstnCaptionSpeaker.REMOTE,
+                        text = event.text,
+                    ),
+                )
             }
 
             is PstnObserverEvent.AssistantToken -> {
@@ -108,10 +128,17 @@ object PstnCallStateReducer {
                 val list = current.ui.captions.toMutableList()
                 val last = list.lastOrNull()
                 var nextSeq = current.nextCaptionSeq
-                if (last != null && last.isAi && last.id < 0L) {
+                if (last != null && last.speaker == PstnCaptionSpeaker.AI && last.id < 0L) {
                     list[list.lastIndex] = last.copy(text = liveText)
                 } else {
-                    list.add(PstnCaptionLine(id = -nextSeq, isAi = true, text = liveText))
+                    list.add(
+                        PstnCaptionLine(
+                            id = -nextSeq,
+                            isAi = true,
+                            text = liveText,
+                            speaker = PstnCaptionSpeaker.AI,
+                        ),
+                    )
                     nextSeq += 1L
                 }
                 PstnReduceResult(
@@ -170,10 +197,17 @@ object PstnCallStateReducer {
         val list = current.ui.captions.toMutableList()
         val last = list.lastOrNull()
         val committedId = current.nextCaptionSeq
-        if (last != null && last.isAi && last.id < 0L) {
+        if (last != null && last.speaker == PstnCaptionSpeaker.AI && last.id < 0L) {
             list[list.lastIndex] = last.copy(id = committedId, text = text)
         } else {
-            list.add(PstnCaptionLine(id = committedId, isAi = true, text = text))
+            list.add(
+                PstnCaptionLine(
+                    id = committedId,
+                    isAi = true,
+                    text = text,
+                    speaker = PstnCaptionSpeaker.AI,
+                ),
+            )
         }
         return current.copy(
             ui = current.ui.copy(captions = list.takeLast(MAX_CAPTIONS)),
@@ -184,14 +218,19 @@ object PstnCallStateReducer {
 
     private fun appendCaption(
         current: PstnReducerState,
-        isAi: Boolean,
+        speaker: PstnCaptionSpeaker,
         text: String,
     ): PstnReducerState {
         val clean = text.trim()
         if (clean.isEmpty()) return current
         val id = current.nextCaptionSeq
-        val nextList = (current.ui.captions + PstnCaptionLine(id = id, isAi = isAi, text = clean))
-            .takeLast(MAX_CAPTIONS)
+        val line = PstnCaptionLine(
+            id = id,
+            isAi = speaker == PstnCaptionSpeaker.AI,
+            text = clean,
+            speaker = speaker,
+        )
+        val nextList = (current.ui.captions + line).takeLast(MAX_CAPTIONS)
         return current.copy(
             ui = current.ui.copy(captions = nextList),
             nextCaptionSeq = id + 1L,

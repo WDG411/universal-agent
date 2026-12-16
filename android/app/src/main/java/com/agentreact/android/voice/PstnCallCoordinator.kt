@@ -1,8 +1,12 @@
 package com.agentreact.android.voice
 
+import com.agentreact.android.core.contacts.DeviceContactsRepository
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.PstnCallPrepareRequest
+import com.agentreact.android.core.network.PstnContactSaveRequest
+import com.agentreact.android.core.network.PstnPersona
 import com.agentreact.android.core.network.PstnPersonaSaveRequest
+import com.agentreact.android.core.network.PstnTemplateSaveRequest
 import com.agentreact.android.data.repository.PstnCallRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -10,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,8 +26,9 @@ import kotlinx.coroutines.launch
 /**
  * AI 代打电话全生命周期协调器（仅管协程与网络副作用；纯状态归约委托给 [PstnCallStateReducer]）：
  * - 负责通道状态按需查询与蓝牙 60 秒自动确认配对倒计时；
+ * - 负责多套分身、快捷场景模板、联系人专属备注与最近通话列表加载与保存；
  * - 负责外呼 HITL 确认单（`prepare` -> `start`）；
- * - 驱动三方 LiveKit 房间实时双端字幕、一键「我来接管 / 交回 AI」、DTMF 分机按键与挂断归档回调。
+ * - 驱动三方 LiveKit 房间实时双端字幕、耳语提词、一键「我来接管 / 交回 AI」、DTMF 分机按键与挂断归档回调。
  */
 class PstnCallCoordinator(
     private val repository: PstnCallRepository,
@@ -51,22 +57,51 @@ class PstnCallCoordinator(
                 prefillPhoneNumber = phoneNumber,
                 prefillObjective = objective,
                 personaStatusMessage = null,
+                assetStatusMessage = null,
                 error = null,
             )
         }
         refreshBridgeStatus()
-        refreshPersona()
+        refreshAssets()
     }
 
-    fun refreshPersona() {
+    fun refreshAssets() {
         scope.launch {
             updateUi { it.copy(isLoadingPersona = true) }
             try {
-                val persona = repository.fetchPersona()
-                updateUi {
-                    it.copy(
+                val personasDeferred = async { runCatching { repository.listPersonas() }.getOrDefault(emptyList()) }
+                val templatesDeferred = async { runCatching { repository.listTemplates() }.getOrDefault(emptyList()) }
+                val contactsDeferred = async { runCatching { repository.listContacts() }.getOrDefault(emptyList()) }
+                val callsDeferred = async { runCatching { repository.listRecentCalls() }.getOrDefault(emptyList()) }
+
+                val loadedPersonas = personasDeferred.await()
+                val personas = if (loadedPersonas.isNotEmpty()) {
+                    loadedPersonas
+                } else {
+                    val fallback = runCatching { repository.fetchPersona() }.getOrDefault(PstnPersona())
+                    if (fallback.id != null || fallback.selfName.isNotBlank() || fallback.background.isNotBlank()) {
+                        listOf(fallback)
+                    } else {
+                        emptyList()
+                    }
+                }
+                val templates = templatesDeferred.await()
+                val contacts = contactsDeferred.await()
+                val calls = callsDeferred.await()
+
+                updateUi { cur ->
+                    val activePersona = personas.firstOrNull { it.id != null && it.id == cur.selectedPersonaId }
+                        ?: personas.firstOrNull { it.isDefault }
+                        ?: personas.firstOrNull()
+                        ?: cur.persona
+                    cur.copy(
                         isLoadingPersona = false,
-                        persona = persona,
+                        personas = personas,
+                        persona = activePersona,
+                        selectedPersonaId = activePersona.id,
+                        templates = templates,
+                        contacts = contacts,
+                        recentCalls = calls,
                     )
                 }
             } catch (err: CancellationException) {
@@ -77,10 +112,24 @@ class PstnCallCoordinator(
         }
     }
 
+    fun selectPersona(personaId: String?) {
+        val target = _state.value.personas.firstOrNull { it.id == personaId } ?: return
+        updateUi {
+            it.copy(
+                persona = target,
+                selectedPersonaId = target.id,
+                personaStatusMessage = null,
+            )
+        }
+    }
+
     fun savePersona(
+        id: String?,
+        name: String,
         selfName: String,
         speakingStyle: String,
         background: String,
+        isDefault: Boolean,
     ) {
         val prefs = prefsProvider()
         val cur = _state.value.persona
@@ -89,19 +138,28 @@ class PstnCallCoordinator(
             try {
                 val saved = repository.savePersona(
                     PstnPersonaSaveRequest(
-                        name = cur.name.ifBlank { "默认分身" },
+                        id = id?.takeIf { it.isNotBlank() },
+                        name = name.trim().ifBlank { "默认分身" },
                         selfName = selfName.trim(),
                         speakingStyle = speakingStyle.trim(),
                         background = background.trim(),
                         defaultVoiceId = prefs.selectedVoiceId.ifBlank { cur.defaultVoiceId },
                         defaultSpeed = prefs.speechSpeed,
+                        isDefault = isDefault,
                     ),
                 )
+                val updatedList = runCatching { repository.listPersonas() }
+                    .getOrDefault(
+                        _state.value.personas
+                            .filterNot { it.id != null && it.id == saved.id } + saved,
+                    )
                 updateUi {
                     it.copy(
                         isSavingPersona = false,
                         persona = saved,
-                        personaStatusMessage = "分身档案已保存，下次拨号生效",
+                        personas = updatedList,
+                        selectedPersonaId = saved.id,
+                        personaStatusMessage = "分身「${saved.name}」已保存",
                     )
                 }
             } catch (err: CancellationException) {
@@ -111,6 +169,155 @@ class PstnCallCoordinator(
                     it.copy(
                         isSavingPersona = false,
                         error = err.message ?: "保存分身档案失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun deletePersona(id: String) {
+        if (id.isBlank()) return
+        scope.launch {
+            updateUi { it.copy(isSavingPersona = true, personaStatusMessage = null, error = null) }
+            try {
+                repository.deletePersona(id)
+                val remaining = runCatching { repository.listPersonas() }
+                    .getOrDefault(_state.value.personas.filterNot { it.id == id })
+                val nextActive = remaining.firstOrNull { it.isDefault }
+                    ?: remaining.firstOrNull()
+                    ?: PstnPersona()
+                updateUi {
+                    it.copy(
+                        isSavingPersona = false,
+                        personas = remaining,
+                        persona = nextActive,
+                        selectedPersonaId = nextActive.id,
+                        personaStatusMessage = "已删除分身档案",
+                    )
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                updateUi {
+                    it.copy(
+                        isSavingPersona = false,
+                        error = err.message ?: "删除分身档案失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveTemplate(
+        title: String,
+        objectiveTemplate: String,
+        openingLineTemplate: String = "",
+        extraContext: String = "",
+        personaId: String? = null,
+    ) {
+        val cleanTitle = title.trim()
+        val cleanObj = objectiveTemplate.trim()
+        if (cleanTitle.isEmpty() || cleanObj.isEmpty()) return
+        scope.launch {
+            updateUi { it.copy(isSavingAsset = true, assetStatusMessage = null, error = null) }
+            try {
+                val saved = repository.saveTemplate(
+                    PstnTemplateSaveRequest(
+                        title = cleanTitle,
+                        objectiveTemplate = cleanObj,
+                        openingLineTemplate = openingLineTemplate.trim(),
+                        extraContext = extraContext.trim(),
+                        personaId = personaId?.takeIf { it.isNotBlank() },
+                    ),
+                )
+                val updated = runCatching { repository.listTemplates() }
+                    .getOrDefault((listOf(saved) + _state.value.templates).distinctBy { it.id })
+                updateUi {
+                    it.copy(
+                        isSavingAsset = false,
+                        templates = updated,
+                        assetStatusMessage = "已保存场景模板「${saved.title}」",
+                    )
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                updateUi {
+                    it.copy(
+                        isSavingAsset = false,
+                        error = err.message ?: "保存场景模板失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteTemplate(id: String) {
+        if (id.isBlank()) return
+        scope.launch {
+            updateUi { it.copy(isSavingAsset = true, assetStatusMessage = null, error = null) }
+            try {
+                repository.deleteTemplate(id)
+                updateUi {
+                    it.copy(
+                        isSavingAsset = false,
+                        templates = it.templates.filterNot { t -> t.id == id },
+                        assetStatusMessage = "已删除模板",
+                    )
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                updateUi {
+                    it.copy(
+                        isSavingAsset = false,
+                        error = err.message ?: "删除模板失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveContactNote(
+        displayName: String,
+        phoneNumber: String,
+        relationship: String,
+        notes: String,
+        preferredPersonaId: String? = null,
+    ) {
+        val cleanPhone = DeviceContactsRepository.normalizePhoneForDial(phoneNumber)
+        val cleanName = displayName.trim().ifBlank { cleanPhone }
+        if (cleanPhone.isEmpty()) return
+        scope.launch {
+            updateUi { it.copy(isSavingAsset = true, assetStatusMessage = null, error = null) }
+            try {
+                val saved = repository.saveContact(
+                    PstnContactSaveRequest(
+                        displayName = cleanName,
+                        phoneNumber = cleanPhone,
+                        relationship = relationship.trim(),
+                        preferredPersonaId = preferredPersonaId?.takeIf { it.isNotBlank() },
+                        notes = notes.trim(),
+                    ),
+                )
+                val updated = runCatching { repository.listContacts() }
+                    .getOrDefault(
+                        listOf(saved) + _state.value.contacts.filterNot { it.phoneNumber == saved.phoneNumber },
+                    )
+                updateUi {
+                    it.copy(
+                        isSavingAsset = false,
+                        contacts = updated,
+                        assetStatusMessage = "已保存「${saved.displayName}」专属备注，呼叫时自动生效",
+                    )
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                updateUi {
+                    it.copy(
+                        isSavingAsset = false,
+                        error = err.message ?: "保存联系人备注失败",
                     )
                 }
             }
@@ -191,9 +398,11 @@ class PstnCallCoordinator(
         extraContext: String?,
         openingLine: String?,
         threadId: String?,
+        personaId: String? = null,
     ) {
         val prefs = prefsProvider()
         val voiceId = prefs.selectedVoiceId.takeIf { it.isNotBlank() }
+        val effectivePersonaId = personaId?.takeIf { it.isNotBlank() } ?: _state.value.selectedPersonaId
         scope.launch {
             updateUi { it.copy(isPreparing = true, error = null) }
             try {
@@ -207,6 +416,7 @@ class PstnCallCoordinator(
                         voiceId = voiceId,
                         speed = prefs.speechSpeed,
                         threadId = threadId,
+                        personaId = effectivePersonaId,
                     ),
                 )
                 updateUi {
@@ -259,6 +469,7 @@ class PstnCallCoordinator(
                         callPhase = "dialing",
                         endReason = "",
                         humanTakeover = false,
+                        isSendingWhisper = false,
                         elapsedSeconds = 0,
                         captions = emptyList(),
                         dtmfHistory = emptyList(),
@@ -327,6 +538,36 @@ class PstnCallCoordinator(
         }
     }
 
+    fun sendWhisperHint(text: String, speakNow: Boolean) {
+        val snap = _state.value
+        val callId = snap.activeCallId ?: return
+        if (PstnCallStateReducer.isTerminalPhase(snap.callPhase) || snap.humanTakeover) return
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        scope.launch {
+            updateUi { it.copy(isSendingWhisper = true, error = null) }
+            try {
+                // 优先走网关持久化并经 pstn-bridge 广播进房间，避免与端侧 DataChannel 双重投递；
+                // 若 HTTP 不可达则降级直发 DataChannel。
+                try {
+                    repository.sendWhisper(callId, clean, speakNow)
+                } catch (_: Exception) {
+                    observerTransport.sendWhisper(clean, speakNow)
+                }
+                updateUi { it.copy(isSendingWhisper = false, error = null) }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                updateUi {
+                    it.copy(
+                        isSendingWhisper = false,
+                        error = err.message ?: "发送耳语提词失败",
+                    )
+                }
+            }
+        }
+    }
+
     fun hangUpCall() {
         val snap = _state.value
         val callId = snap.activeCallId ?: return
@@ -347,6 +588,7 @@ class PstnCallCoordinator(
                 activeCallId = null,
                 callPhase = "idle",
                 humanTakeover = false,
+                isSendingWhisper = false,
                 error = null,
             ),
             pendingAssistantText = "",
@@ -425,6 +667,7 @@ class PstnCallCoordinator(
                 callPhase = finalPhase,
                 endReason = reason,
                 humanTakeover = false,
+                isSendingWhisper = false,
             ),
             pendingAssistantText = "",
         )

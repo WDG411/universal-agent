@@ -76,7 +76,31 @@ fun PstnCallSetupSheet(
     activeThreadId: String?,
     onRefreshStatus: () -> Unit,
     onEnableBluetoothPairing: () -> Unit,
-    onSavePersona: (selfName: String, speakingStyle: String, background: String) -> Unit,
+    onSelectPersona: (String?) -> Unit,
+    onSavePersona: (
+        id: String?,
+        name: String,
+        selfName: String,
+        speakingStyle: String,
+        background: String,
+        isDefault: Boolean,
+    ) -> Unit,
+    onDeletePersona: (String) -> Unit,
+    onSaveTemplate: (
+        title: String,
+        objectiveTemplate: String,
+        openingLineTemplate: String,
+        extraContext: String,
+        personaId: String?,
+    ) -> Unit,
+    onDeleteTemplate: (String) -> Unit,
+    onSaveContactNote: (
+        displayName: String,
+        phoneNumber: String,
+        relationship: String,
+        notes: String,
+        preferredPersonaId: String?,
+    ) -> Unit,
     onPrepareCall: (
         phoneNumber: String,
         contactName: String,
@@ -84,6 +108,7 @@ fun PstnCallSetupSheet(
         extraContext: String?,
         openingLine: String?,
         threadId: String?,
+        personaId: String?,
     ) -> Unit,
     onConfirmStartCall: (
         objectiveOverride: String?,
@@ -149,7 +174,7 @@ fun PstnCallSetupSheet(
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // 标题栏
             Row(
@@ -178,7 +203,7 @@ fun PstnCallSetupSheet(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "当前音色：$voiceLabel · 支持实时旁听与真身一键接管",
+                        text = "当前音色：$voiceLabel · 支持实时耳语提词与真身接管",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -194,14 +219,26 @@ fun PstnCallSetupSheet(
                 onEnableBluetoothPairing = onEnableBluetoothPairing,
             )
 
-            // 1B. 本人分身档案（折叠卡）
+            // 1B. 本人多套分身档案（折叠卡）
             PstnPersonaEditorCard(
                 persona = uiState.persona,
+                personas = uiState.personas,
+                selectedPersonaId = uiState.selectedPersonaId,
                 isLoading = uiState.isLoadingPersona,
                 isSaving = uiState.isSavingPersona,
                 statusMessage = uiState.personaStatusMessage,
+                onSelectPersona = onSelectPersona,
                 onSave = onSavePersona,
+                onDelete = onDeletePersona,
             )
+
+            if (!uiState.assetStatusMessage.isNullOrBlank()) {
+                Text(
+                    text = uiState.assetStatusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
 
             if (!uiState.error.isNullOrBlank()) {
                 Surface(
@@ -322,7 +359,34 @@ fun PstnCallSetupSheet(
                     }
                 }
             } else {
-                // 2A. 填写号码、通讯录选号与任务目标
+                // 2A. 快捷场景模板 + 最近通话重拨
+                PstnQuickTemplatesSection(
+                    savedTemplates = uiState.templates,
+                    currentObjective = objective,
+                    currentOpeningLine = customOpeningLine,
+                    currentExtraContext = extraContext,
+                    selectedPersonaId = uiState.selectedPersonaId,
+                    isSaving = uiState.isSavingAsset,
+                    onApplyTemplate = { obj, opening, extra, tplPersonaId ->
+                        objective = obj
+                        if (opening.isNotBlank()) customOpeningLine = opening
+                        if (extra.isNotBlank()) extraContext = extra
+                        if (!tplPersonaId.isNullOrBlank()) onSelectPersona(tplPersonaId)
+                    },
+                    onSaveTemplate = onSaveTemplate,
+                    onDeleteTemplate = onDeleteTemplate,
+                )
+
+                PstnRecentCallsSection(
+                    recentCalls = uiState.recentCalls,
+                    onSelectForRedial = { call ->
+                        phoneNumber = call.phoneNumber
+                        contactName = call.contactName
+                        if (call.objective.isNotBlank()) objective = call.objective
+                    },
+                )
+
+                // 2B. 填写号码、通讯录选号与任务目标
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -417,6 +481,15 @@ fun PstnCallSetupSheet(
                     }
                 }
 
+                PstnContactNoteCard(
+                    phoneNumber = phoneNumber,
+                    contactName = contactName,
+                    contacts = uiState.contacts,
+                    selectedPersonaId = uiState.selectedPersonaId,
+                    isSaving = uiState.isSavingAsset,
+                    onSaveContact = onSaveContactNote,
+                )
+
                 OutlinedTextField(
                     value = contactName,
                     onValueChange = { contactName = it },
@@ -467,6 +540,7 @@ fun PstnCallSetupSheet(
                             extraContext,
                             customOpeningLine,
                             activeThreadId,
+                            uiState.selectedPersonaId,
                         )
                     },
                     enabled = !uiState.isPreparing && phoneNumber.isNotBlank() && objective.isNotBlank(),

@@ -4,8 +4,13 @@ import com.agentreact.android.core.network.AuthorizedHttpTransport
 import com.agentreact.android.core.network.PstnBluetoothPairRequest
 import com.agentreact.android.core.network.PstnCallPrepareRequest
 import com.agentreact.android.core.network.PstnCallProposalResponse
+import com.agentreact.android.core.network.PstnCallRecord
 import com.agentreact.android.core.network.PstnCallStartRequest
 import com.agentreact.android.core.network.PstnCallStartResponse
+import com.agentreact.android.core.network.PstnCallTemplate
+import com.agentreact.android.core.network.PstnContact
+import com.agentreact.android.core.network.PstnContactSaveRequest
+import com.agentreact.android.core.network.PstnDeleteIdRequest
 import com.agentreact.android.core.network.PstnDriverStatus
 import com.agentreact.android.core.network.PstnDtmfRequest
 import com.agentreact.android.core.network.PstnHangupRequest
@@ -13,6 +18,8 @@ import com.agentreact.android.core.network.PstnPersona
 import com.agentreact.android.core.network.PstnPersonaSaveRequest
 import com.agentreact.android.core.network.PstnStatusResponse
 import com.agentreact.android.core.network.PstnTakeoverRequest
+import com.agentreact.android.core.network.PstnTemplateSaveRequest
+import com.agentreact.android.core.network.PstnWhisperRequest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -54,13 +61,88 @@ class PstnCallRepository(
         }
     }
 
+    suspend fun listPersonas(): List<PstnPersona> = try {
+        transport.getJson<List<PstnPersona>>("/pstn/personas")
+    } catch (err: IOException) {
+        if (err.message.orEmpty().contains("HTTP 404")) emptyList()
+        else throw IOException(extractErrorMessage(err), err)
+    }
+
     suspend fun savePersona(request: PstnPersonaSaveRequest): PstnPersona = try {
         transport.postJson<PstnPersonaSaveRequest, PstnPersona>(
-            path = "/pstn/persona",
+            path = "/pstn/personas",
+            body = request,
+        )
+    } catch (err: IOException) {
+        if (err.message.orEmpty().contains("HTTP 404")) {
+            transport.postJson<PstnPersonaSaveRequest, PstnPersona>(
+                path = "/pstn/persona",
+                body = request,
+            )
+        } else {
+            throw IOException(extractErrorMessage(err), err)
+        }
+    }
+
+    suspend fun deletePersona(id: String) {
+        try {
+            transport.postNoContent(
+                path = "/pstn/personas/delete",
+                body = PstnDeleteIdRequest(id = id),
+            )
+        } catch (err: IOException) {
+            throw IOException(extractErrorMessage(err), err)
+        }
+    }
+
+    suspend fun listTemplates(): List<PstnCallTemplate> = try {
+        transport.getJson<List<PstnCallTemplate>>("/pstn/templates")
+    } catch (err: IOException) {
+        if (err.message.orEmpty().contains("HTTP 404")) emptyList()
+        else throw IOException(extractErrorMessage(err), err)
+    }
+
+    suspend fun saveTemplate(request: PstnTemplateSaveRequest): PstnCallTemplate = try {
+        transport.postJson<PstnTemplateSaveRequest, PstnCallTemplate>(
+            path = "/pstn/templates",
             body = request,
         )
     } catch (err: IOException) {
         throw IOException(extractErrorMessage(err), err)
+    }
+
+    suspend fun deleteTemplate(id: String) {
+        try {
+            transport.postNoContent(
+                path = "/pstn/templates/delete",
+                body = PstnDeleteIdRequest(id = id),
+            )
+        } catch (err: IOException) {
+            throw IOException(extractErrorMessage(err), err)
+        }
+    }
+
+    suspend fun listContacts(): List<PstnContact> = try {
+        transport.getJson<List<PstnContact>>("/pstn/contacts")
+    } catch (err: IOException) {
+        if (err.message.orEmpty().contains("HTTP 404")) emptyList()
+        else throw IOException(extractErrorMessage(err), err)
+    }
+
+    suspend fun saveContact(request: PstnContactSaveRequest): PstnContact = try {
+        transport.postJson<PstnContactSaveRequest, PstnContact>(
+            path = "/pstn/contacts",
+            body = request,
+        )
+    } catch (err: IOException) {
+        throw IOException(extractErrorMessage(err), err)
+    }
+
+    suspend fun listRecentCalls(): List<PstnCallRecord> = try {
+        transport.getJson<List<PstnCallRecord>>("/pstn/calls")
+    } catch (err: IOException) {
+        if (err.message.orEmpty().contains("HTTP 404")) emptyList()
+        else throw IOException(extractErrorMessage(err), err)
     }
 
     suspend fun setBluetoothPairable(
@@ -119,6 +201,17 @@ class PstnCallRepository(
             transport.postNoContent(
                 path = "/pstn/calls/dtmf",
                 body = PstnDtmfRequest(callId = callId, digits = digits),
+            )
+        } catch (err: IOException) {
+            throw IOException(extractErrorMessage(err), err)
+        }
+    }
+
+    suspend fun sendWhisper(callId: String, text: String, speakNow: Boolean = false) {
+        try {
+            transport.postNoContent(
+                path = "/pstn/calls/whisper",
+                body = PstnWhisperRequest(callId = callId, text = text, speakNow = speakNow),
             )
         } catch (err: IOException) {
             throw IOException(extractErrorMessage(err), err)
