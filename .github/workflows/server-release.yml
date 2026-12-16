@@ -254,7 +254,7 @@ jobs:
 
   publish-release:
     name: Publish Cloud Release Assets
-    if: github.event_name != 'pull_request'
+    if: always() && github.event_name != 'pull_request' && (needs.sync-from-gitee.result == 'success' || needs.sync-from-gitee.result == 'skipped') && needs.build-rust.result == 'success' && needs.build-frontend.result == 'success'
     needs: [sync-from-gitee, build-rust, build-frontend]
     runs-on: ubuntu-latest
     steps:
