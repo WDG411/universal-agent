@@ -17,6 +17,12 @@ on:
       - 'android/**'
       - '.github/workflows/android-build.yml'
   workflow_dispatch:
+    inputs:
+      gitee_branch:
+        description: 'Gitee branch to pull and build (defaults to current GitHub ref)'
+        required: false
+        default: ''
+        type: string
 
 concurrency:
   group: android-build-${{ github.ref }}
@@ -27,29 +33,36 @@ permissions:
 
 jobs:
   sync-from-gitee:
-    name: Sync android branch from Gitee
+    name: Sync branch from Gitee
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
       commit_sha: ${{ steps.sync.outputs.commit_sha }}
+      branch: ${{ steps.sync.outputs.branch }}
 
     steps:
-      - name: Checkout GitHub android branch
+      - name: Checkout GitHub ref
         uses: actions/checkout@v4
         with:
-          ref: android
           fetch-depth: 0
 
-      - name: Fetch and mirror Gitee android branch
+      - name: Fetch and mirror Gitee branch
         id: sync
+        env:
+          INPUT_BRANCH: ${{ inputs.gitee_branch }}
         run: |
-          git fetch https://gitee.com/WDG411/agent-react.git android
+          TARGET_BRANCH="${INPUT_BRANCH:-${GITHUB_REF_NAME}}"
+          echo "Fetching Gitee branch: ${TARGET_BRANCH}"
+          git fetch https://gitee.com/WDG411/agent-react.git "${TARGET_BRANCH}"
           TARGET_SHA=$(git rev-parse FETCH_HEAD)
-          git push origin "${TARGET_SHA}:refs/heads/android" --force-with-lease
+          if ! git push origin "${TARGET_SHA}:refs/heads/${TARGET_BRANCH}" --force; then
+            echo "::warning::Mirror push to GitHub ref ${TARGET_BRANCH} skipped (e.g. workflow file modified); downstream job will checkout ${TARGET_SHA} directly from Gitee."
+          fi
           echo "commit_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
-          echo "Synced android -> ${TARGET_SHA}"
+          echo "branch=${TARGET_BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "Synced ${TARGET_BRANCH} -> ${TARGET_SHA}"
 
   build-release-apk:
     name: Build Android APK
@@ -63,8 +76,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
+
+      - name: Overlay exact Gitee commit on workflow_dispatch
+        if: github.event_name == 'workflow_dispatch' && needs.sync-from-gitee.outputs.commit_sha != ''
+        working-directory: .
+        env:
+          TARGET_BRANCH: ${{ needs.sync-from-gitee.outputs.branch }}
+          TARGET_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha }}
+        run: |
+          git fetch --depth=1 https://gitee.com/WDG411/agent-react.git "${TARGET_BRANCH}"
+          git checkout --detach FETCH_HEAD
+          echo "Checked out Gitee HEAD: $(git rev-parse HEAD) (expected ${TARGET_SHA})"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -234,8 +256,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
 
       - name: Download Release APK artifact
         uses: actions/download-artifact@v4
@@ -246,6 +266,7 @@ jobs:
       - name: Update fixed Pre-release (android-dev)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_BRANCH: ${{ needs.sync-from-gitee.outputs.branch || github.ref_name }}
           TARGET_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
         run: |
           TAG="android-dev"
@@ -257,7 +278,7 @@ jobs:
           NOTES=$(printf '%s\n' \
             "- **versionCode**: ${GITHUB_RUN_NUMBER}" \
             "- **versionName**: 0.1.${GITHUB_RUN_NUMBER}" \
-            "- **分支**: \`${GITHUB_REF_NAME}\`" \
+            "- **分支**: \`${TARGET_BRANCH}\`" \
             "- **提交**: \`${TARGET_SHA}\`" \
             "- **APK 大小**: \`${APK_SIZE}\`" \
             "- **SHA256**: \`${APK_SHA256}\`" \
@@ -265,7 +286,11 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -f "$TAG" "$TARGET_SHA"
+          TAG_TARGET="HEAD"
+          if git cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null; then
+            TAG_TARGET="${TARGET_SHA}"
+          fi
+          git tag -f "$TAG" "$TAG_TARGET"
           git push origin -f "refs/tags/${TAG}"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -278,6 +303,7 @@ jobs:
       - name: Notify Android release webhooks
         env:
           WEBHOOK_SECRET: ${{ secrets.DEPLOY_SECRET }}
+          TARGET_BRANCH: ${{ needs.sync-from-gitee.outputs.branch || github.ref_name }}
           TARGET_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
         run: |
           if [ -z "$WEBHOOK_SECRET" ]; then
