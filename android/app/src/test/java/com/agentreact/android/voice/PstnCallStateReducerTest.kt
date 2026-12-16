@@ -1,0 +1,82 @@
+package com.agentreact.android.voice
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PstnCallStateReducerTest {
+    private fun dialingState(): PstnReducerState = PstnReducerState(
+        ui = PstnMonitorUiState(
+            activeCallId = "call_1",
+            activeThreadId = "thread_1",
+            phoneNumber = "13800138000",
+            callPhase = "dialing",
+        ),
+    )
+
+    @Test
+    fun transitionsFromDialingToActiveAndStartsTimerOnce() {
+        val r1 = PstnCallStateReducer.reduce(
+            current = dialingState(),
+            event = PstnObserverEvent.CallStateChanged(callId = "call_1", state = "active"),
+            timerRunning = false,
+        )
+        assertEquals("active", r1.state.ui.callPhase)
+        assertEquals(PstnReducerEffect.START_CALL_TIMER, r1.effect)
+
+        val r2 = PstnCallStateReducer.reduce(
+            current = r1.state,
+            event = PstnObserverEvent.CallStateChanged(callId = "call_1", state = "active"),
+            timerRunning = true,
+        )
+        assertEquals(PstnReducerEffect.NONE, r2.effect)
+    }
+
+    @Test
+    fun terminalStateHumanizesReasonClearsPendingBufferAndDropsLateFrames() {
+        var st = PstnCallStateReducer.reduce(
+            dialingState(),
+            PstnObserverEvent.CallStateChanged(callId = "call_1", state = "active"),
+        ).state
+        st = PstnCallStateReducer.reduce(st, PstnObserverEvent.AssistantToken("正在说一半")).state
+        assertEquals(1, st.ui.captions.size)
+        assertTrue(st.pendingAssistantText.isNotEmpty())
+
+        val ended = PstnCallStateReducer.reduce(
+            st,
+            PstnObserverEvent.CallStateChanged(
+                callId = "call_1",
+                state = "failed",
+                reason = "carrier_no_answer",
+            ),
+        )
+        assertEquals("failed", ended.state.ui.callPhase)
+        assertEquals(PstnReducerEffect.FINISH_CALL_OVERLAY, ended.effect)
+        assertEquals("运营商提示无人接听/关机/占线，已自动挂机", ended.state.ui.endReason)
+        assertEquals("", ended.state.pendingAssistantText)
+
+        // Late transcripts, tokens, DTMF, and state flips after hangup must be ignored.
+        val afterToken = PstnCallStateReducer.reduce(ended.state, PstnObserverEvent.AssistantToken("残余回复"))
+        val afterTranscript = PstnCallStateReducer.reduce(afterToken.state, PstnObserverEvent.RemoteTranscript("请稍后再拨"))
+        val afterActive = PstnCallStateReducer.reduce(
+            afterTranscript.state,
+            PstnObserverEvent.CallStateChanged(callId = "call_1", state = "active"),
+        )
+        assertEquals("failed", afterActive.state.ui.callPhase)
+        assertEquals(ended.state.ui.captions, afterActive.state.ui.captions)
+        assertEquals(PstnReducerEffect.NONE, afterActive.effect)
+    }
+
+    @Test
+    fun humanizesUnansweredTimeoutReason() {
+        val ended = PstnCallStateReducer.reduce(
+            dialingState(),
+            PstnObserverEvent.CallStateChanged(
+                callId = "call_1",
+                state = "failed",
+                reason = "no_answer_timeout",
+            ),
+        )
+        assertEquals("响铃超时无人接听，已自动挂机", ended.state.ui.endReason)
+    }
+}

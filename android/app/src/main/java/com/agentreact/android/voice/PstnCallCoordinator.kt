@@ -16,11 +16,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicLong
 
 /**
- * AI 代打电话全生命周期状态协调器：
- * - 负责蓝牙 HFP 状态按需查询与 60 秒自动确认配对倒计时；
+ * AI 代打电话全生命周期协调器（仅管协程与网络副作用；纯状态归约委托给 [PstnCallStateReducer]）：
+ * - 负责通道状态按需查询与蓝牙 60 秒自动确认配对倒计时；
  * - 负责外呼 HITL 确认单（`prepare` -> `start`）；
  * - 驱动三方 LiveKit 房间实时双端字幕、一键「我来接管 / 交回 AI」、DTMF 分机按键与挂断归档回调。
  */
@@ -32,21 +31,19 @@ class PstnCallCoordinator(
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
-    private val captionSeq = AtomicLong(1L)
-
     private val _state = MutableStateFlow(PstnMonitorUiState())
     val state: StateFlow<PstnMonitorUiState> = _state.asStateFlow()
 
+    private var reducerState = PstnReducerState(ui = _state.value)
     private var pairCountdownJob: Job? = null
     private var callTimerJob: Job? = null
-    private var currentAssistantBuf = StringBuilder()
 
     fun openSetupSheet(
         contactName: String = "",
         phoneNumber: String = "",
         objective: String = "",
     ) {
-        _state.update {
+        updateUi {
             it.copy(
                 showSetupSheet = true,
                 prefillContactName = contactName,
@@ -59,7 +56,7 @@ class PstnCallCoordinator(
     }
 
     fun closeSetupSheet() {
-        _state.update {
+        updateUi {
             it.copy(
                 showSetupSheet = false,
                 pendingProposal = null,
@@ -69,18 +66,18 @@ class PstnCallCoordinator(
     }
 
     fun clearProposal() {
-        _state.update { it.copy(pendingProposal = null, error = null) }
+        updateUi { it.copy(pendingProposal = null, error = null) }
     }
 
     fun clearError() {
-        _state.update { it.copy(error = null) }
+        updateUi { it.copy(error = null) }
     }
 
     fun refreshBridgeStatus() {
         scope.launch {
-            _state.update { it.copy(isLoadingStatus = true) }
+            updateUi { it.copy(isLoadingStatus = true) }
             val resp = repository.fetchStatus()
-            _state.update {
+            updateUi {
                 it.copy(
                     isLoadingStatus = false,
                     featureSupported = resp.featureSupported,
@@ -100,10 +97,10 @@ class PstnCallCoordinator(
 
     fun enableBluetoothPairing(durationSecs: Int = 60) {
         scope.launch {
-            _state.update { it.copy(isPairingBluetooth = true, error = null) }
+            updateUi { it.copy(isPairingBluetooth = true, error = null) }
             try {
                 val status = repository.setBluetoothPairable(enabled = true, durationSecs = durationSecs)
-                _state.update {
+                updateUi {
                     it.copy(
                         isPairingBluetooth = false,
                         bridgeAvailable = true,
@@ -115,7 +112,7 @@ class PstnCallCoordinator(
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Exception) {
-                _state.update {
+                updateUi {
                     it.copy(
                         isPairingBluetooth = false,
                         error = err.message ?: "开启蓝牙配对失败",
@@ -135,7 +132,7 @@ class PstnCallCoordinator(
         val prefs = prefsProvider()
         val voiceId = prefs.selectedVoiceId.takeIf { it.isNotBlank() }
         scope.launch {
-            _state.update { it.copy(isPreparing = true, error = null) }
+            updateUi { it.copy(isPreparing = true, error = null) }
             try {
                 val proposal = repository.prepareCall(
                     PstnCallPrepareRequest(
@@ -148,7 +145,7 @@ class PstnCallCoordinator(
                         threadId = threadId,
                     ),
                 )
-                _state.update {
+                updateUi {
                     it.copy(
                         isPreparing = false,
                         pendingProposal = proposal,
@@ -158,7 +155,7 @@ class PstnCallCoordinator(
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Exception) {
-                _state.update {
+                updateUi {
                     it.copy(
                         isPreparing = false,
                         error = err.message ?: "生成外呼确认单失败",
@@ -171,15 +168,14 @@ class PstnCallCoordinator(
     fun confirmAndStartCall(objectiveOverride: String? = null) {
         val proposal = _state.value.pendingProposal ?: return
         scope.launch {
-            _state.update { it.copy(isStartingCall = true, error = null) }
+            updateUi { it.copy(isStartingCall = true, error = null) }
             try {
                 val started = repository.startCall(
                     proposalId = proposal.proposalId,
                     objectiveOverride = objectiveOverride,
                 )
-                currentAssistantBuf = StringBuilder()
-                _state.update {
-                    it.copy(
+                reducerState = PstnReducerState(
+                    ui = _state.value.copy(
                         isStartingCall = false,
                         showSetupSheet = false,
                         pendingProposal = null,
@@ -197,8 +193,9 @@ class PstnCallCoordinator(
                         captions = emptyList(),
                         dtmfHistory = emptyList(),
                         error = null,
-                    )
-                }
+                    ),
+                )
+                _state.value = reducerState.ui
                 observerTransport.connect(
                     livekitUrl = started.livekitUrl,
                     token = started.token,
@@ -210,7 +207,7 @@ class PstnCallCoordinator(
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Exception) {
-                _state.update {
+                updateUi {
                     it.copy(
                         isStartingCall = false,
                         error = err.message ?: "发起代打电话失败",
@@ -223,12 +220,13 @@ class PstnCallCoordinator(
     fun toggleHumanTakeover() {
         val snap = _state.value
         val callId = snap.activeCallId ?: return
+        if (PstnCallStateReducer.isTerminalPhase(snap.callPhase)) return
         val nextActive = !snap.humanTakeover
         scope.launch {
             try {
                 repository.setTakeover(callId, nextActive)
                 observerTransport.sendTakeover(nextActive)
-                _state.update {
+                updateUi {
                     it.copy(
                         humanTakeover = nextActive,
                         callPhase = if (nextActive) "human_takeover" else "active",
@@ -238,13 +236,15 @@ class PstnCallCoordinator(
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Exception) {
-                _state.update { it.copy(error = err.message ?: "切换接管状态失败") }
+                updateUi { it.copy(error = err.message ?: "切换接管状态失败") }
             }
         }
     }
 
     fun sendDtmfDigit(digit: String) {
-        val callId = _state.value.activeCallId ?: return
+        val snap = _state.value
+        val callId = snap.activeCallId ?: return
+        if (PstnCallStateReducer.isTerminalPhase(snap.callPhase)) return
         scope.launch {
             try {
                 repository.sendDtmf(callId, digit)
@@ -252,7 +252,7 @@ class PstnCallCoordinator(
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Exception) {
-                _state.update { it.copy(error = err.message ?: "发送按键失败") }
+                updateUi { it.copy(error = err.message ?: "发送按键失败") }
             }
         }
     }
@@ -264,7 +264,7 @@ class PstnCallCoordinator(
         scope.launch {
             runCatching { repository.hangupCall(callId) }
             observerTransport.sendHangup("user_hangup")
-            finishCallOverlay(threadId, "ended", "机主主动挂断")
+            finishCallOverlay(threadId, "ended", PstnCallStateReducer.humanizeEndReason("user_hangup"))
         }
     }
 
@@ -272,106 +272,43 @@ class PstnCallCoordinator(
         val threadId = _state.value.activeThreadId
         callTimerJob?.cancel()
         observerTransport.close()
-        _state.update {
-            it.copy(
+        reducerState = reducerState.copy(
+            ui = _state.value.copy(
                 activeCallId = null,
                 callPhase = "idle",
                 humanTakeover = false,
                 error = null,
-            )
-        }
+            ),
+            pendingAssistantText = "",
+        )
+        _state.value = reducerState.ui
         onCallArchived(threadId)
     }
 
     private fun handleObserverEvent(ev: PstnObserverEvent) {
-        when (ev) {
-            is PstnObserverEvent.Connected -> Unit
-            is PstnObserverEvent.Disconnected -> {
-                val phase = _state.value.callPhase
-                if (phase != "ended" && phase != "failed" && phase != "idle") {
-                    finishCallOverlay(_state.value.activeThreadId, "ended", ev.reason ?: "连接已结束")
-                }
-            }
-            is PstnObserverEvent.CallStateChanged -> {
-                val st = ev.state
-                if (st == "active" && callTimerJob?.isActive != true) {
-                    startCallTimer()
-                }
-                if (st == "ended" || st == "failed") {
-                    finishCallOverlay(_state.value.activeThreadId, st, ev.reason)
-                } else {
-                    _state.update {
-                        it.copy(
-                            callPhase = st,
-                            humanTakeover = st == "human_takeover",
-                        )
-                    }
-                }
-            }
-            is PstnObserverEvent.DtmfSent -> {
-                _state.update {
-                    it.copy(dtmfHistory = (it.dtmfHistory + ev.digit).takeLast(12))
-                }
-            }
-            is PstnObserverEvent.RemoteTranscript -> {
-                flushAssistantBufferIfNeeded()
-                appendCaption(isAi = false, text = ev.text)
-            }
-            is PstnObserverEvent.AssistantToken -> {
-                currentAssistantBuf.append(ev.delta)
-                val liveText = currentAssistantBuf.toString()
-                _state.update { cur ->
-                    val list = cur.captions.toMutableList()
-                    val last = list.lastOrNull()
-                    if (last != null && last.isAi && last.id < 0L) {
-                        list[list.lastIndex] = last.copy(text = liveText)
-                    } else {
-                        list.add(PstnCaptionLine(id = -captionSeq.getAndIncrement(), isAi = true, text = liveText))
-                    }
-                    cur.copy(captions = list.takeLast(40))
-                }
-            }
-            is PstnObserverEvent.TurnStart -> {
-                currentAssistantBuf = StringBuilder()
-            }
-            is PstnObserverEvent.TurnDone -> {
-                flushAssistantBufferIfNeeded()
-            }
-            is PstnObserverEvent.HardCancel -> {
-                flushAssistantBufferIfNeeded()
-            }
-            is PstnObserverEvent.Error -> {
-                _state.update { it.copy(error = ev.message) }
+        val res = PstnCallStateReducer.reduce(
+            current = reducerState.copy(ui = _state.value),
+            event = ev,
+            timerRunning = callTimerJob?.isActive == true,
+        )
+        reducerState = res.state
+        _state.value = res.state.ui
+        when (res.effect) {
+            PstnReducerEffect.NONE -> Unit
+            PstnReducerEffect.START_CALL_TIMER -> startCallTimer()
+            PstnReducerEffect.FINISH_CALL_OVERLAY -> {
+                callTimerJob?.cancel()
+                observerTransport.close()
+                onCallArchived(_state.value.activeThreadId)
             }
         }
     }
 
-    private fun flushAssistantBufferIfNeeded() {
-        val text = currentAssistantBuf.toString().trim()
-        currentAssistantBuf = StringBuilder()
-        if (text.isEmpty()) return
+    private fun updateUi(transform: (PstnMonitorUiState) -> PstnMonitorUiState) {
         _state.update { cur ->
-            val list = cur.captions.toMutableList()
-            val last = list.lastOrNull()
-            if (last != null && last.isAi && last.id < 0L) {
-                list[list.lastIndex] = last.copy(id = captionSeq.getAndIncrement(), text = text)
-            } else {
-                list.add(PstnCaptionLine(id = captionSeq.getAndIncrement(), isAi = true, text = text))
-            }
-            cur.copy(captions = list.takeLast(40))
-        }
-    }
-
-    private fun appendCaption(isAi: Boolean, text: String) {
-        val clean = text.trim()
-        if (clean.isEmpty()) return
-        _state.update { cur ->
-            val next = cur.captions + PstnCaptionLine(
-                id = captionSeq.getAndIncrement(),
-                isAi = isAi,
-                text = clean,
-            )
-            cur.copy(captions = next.takeLast(40))
+            val next = transform(cur)
+            reducerState = reducerState.copy(ui = next)
+            next
         }
     }
 
@@ -380,7 +317,7 @@ class PstnCallCoordinator(
         callTimerJob = scope.launch {
             while (true) {
                 delay(1000L)
-                _state.update { it.copy(elapsedSeconds = it.elapsedSeconds + 1) }
+                updateUi { it.copy(elapsedSeconds = it.elapsedSeconds + 1) }
             }
         }
     }
@@ -392,7 +329,7 @@ class PstnCallCoordinator(
             while (rem > 0) {
                 delay(1000L)
                 rem -= 1
-                _state.update { cur ->
+                updateUi { cur ->
                     val prevDrv = cur.driverStatus
                     if (prevDrv == null || prevDrv.ready) {
                         cur
@@ -413,13 +350,15 @@ class PstnCallCoordinator(
     private fun finishCallOverlay(threadId: String?, finalPhase: String, reason: String) {
         callTimerJob?.cancel()
         observerTransport.close()
-        _state.update {
-            it.copy(
+        reducerState = reducerState.copy(
+            ui = _state.value.copy(
                 callPhase = finalPhase,
                 endReason = reason,
                 humanTakeover = false,
-            )
-        }
+            ),
+            pendingAssistantText = "",
+        )
+        _state.value = reducerState.ui
         onCallArchived(threadId)
     }
 
