@@ -14,6 +14,7 @@ import com.agentreact.android.data.repository.KnowledgeRepository
 import com.agentreact.android.data.repository.ModelConsoleRepository
 import com.agentreact.android.data.repository.VoiceConfigRepository
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,6 +63,8 @@ class SessionCoordinator(
 ) {
     private val _state = MutableStateFlow(SessionUiState())
     val state: StateFlow<SessionUiState> = _state.asStateFlow()
+
+    private var fetchMeJob: Job? = null
 
     init {
         scope.launch {
@@ -188,6 +191,16 @@ class SessionCoordinator(
     fun logout() {
         scope.launch {
             clearSessionInternal(loginError = null, notifyServerLogout = true)
+        }
+    }
+
+    fun ensureCurrentUserLoaded() {
+        if (_state.value.currentUser != null) return
+        if (prefsProvider().accessToken.isBlank()) return
+        if (fetchMeJob?.isActive == true) return
+        fetchMeJob = scope.launch {
+            runCatching { authRepository.fetchMe() }
+                .onSuccess { user -> _state.update { it.copy(currentUser = user) } }
         }
     }
 
@@ -326,6 +339,8 @@ class SessionCoordinator(
     }
 
     private suspend fun clearSessionInternal(loginError: String?, notifyServerLogout: Boolean) {
+        fetchMeJob?.cancel()
+        fetchMeJob = null
         onSessionCleared()
         if (notifyServerLogout) {
             authRepository.logout()

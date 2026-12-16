@@ -97,6 +97,7 @@ data class SettingsUiState(
 data class SettingsActions(
     val onBack: () -> Unit,
     val onRefreshAll: () -> Unit,
+    val onEnsureCurrentUserLoaded: () -> Unit = {},
     val onRefreshVoiceConfig: () -> Unit = onRefreshAll,
     val onSaveServerUrl: (String) -> Unit,
     val onLogout: () -> Unit,
@@ -182,11 +183,13 @@ fun SettingsScreen(
         leaveSubPage()
     }
 
-    // Auto-refresh voice list when entering the Voice sub-page so newly switched TTS engines
-    // appear immediately without restarting the app.
+    // Entering Settings home ensures currentUser (and admin console entry) is hydrated if missing;
+    // entering the Voice sub-page refreshes voice list so newly switched TTS engines appear immediately.
     LaunchedEffect(activeSubPage) {
-        if (activeSubPage == SettingsSubPage.VOICE) {
-            actions.onRefreshVoiceConfig()
+        when (activeSubPage) {
+            SettingsSubPage.HOME -> actions.onEnsureCurrentUserLoaded()
+            SettingsSubPage.VOICE -> actions.onRefreshVoiceConfig()
+            else -> Unit
         }
     }
 

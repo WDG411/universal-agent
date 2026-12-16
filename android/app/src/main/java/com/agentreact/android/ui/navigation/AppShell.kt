@@ -480,6 +480,7 @@ private fun SettingsRoute(
             onBack = onBack,
             onOpenConsole = onOpenConsole,
             onRefreshAll = viewModel::refreshAll,
+            onEnsureCurrentUserLoaded = viewModel.sessionCoordinator::ensureCurrentUserLoaded,
             onRefreshVoiceConfig = viewModel.sessionCoordinator::refreshVoiceConfig,
             onSaveServerUrl = viewModel.sessionCoordinator::saveServerUrl,
             onLogout = onLogout,
