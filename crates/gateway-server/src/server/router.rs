@@ -197,12 +197,7 @@ impl GatewayApp {
             ("GET", "/api/auth/check-availability") => self.handle_check_availability(req).await,
             ("POST", "/api/auth/send-code")
             | ("POST", "/api/auth/send-email-code")
-            | ("POST", "/api/auth/register/code") => {
-                if !self.is_api_switch_enabled("auth_send_code").await {
-                    return Self::api_disabled_response("auth_send_code");
-                }
-                self.handle_send_code(req).await
-            }
+            | ("POST", "/api/auth/register/code") => self.handle_send_code(req).await,
             ("POST", "/api/auth/register") => {
                 if !self.is_api_switch_enabled("auth_register").await {
                     return Self::api_disabled_response("auth_register");
@@ -282,9 +277,6 @@ impl GatewayApp {
             ("POST", "/api/knowledge/update-config") => self.handle_knowledge_update_config(req).await,
             ("POST", "/api/knowledge/delete") => self.handle_knowledge_delete_post(req).await,
             ("POST", "/api/knowledge/document-upload") => {
-                if !self.is_api_switch_enabled("knowledge_upload").await {
-                    return Self::api_disabled_response("knowledge_upload");
-                }
                 self.handle_knowledge_doc_upload(req).await
             }
             ("POST", "/api/knowledge/document-toggle") => self.handle_knowledge_doc_toggle(req).await,
