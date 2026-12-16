@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const DEFAULT_MILVUS_CONTAINER: &str = "agent-react-milvus";
-const DEFAULT_STOP_TIMEOUT_SECS: &str = "15";
+const DEFAULT_STOP_TIMEOUT_SECS: &str = "30";
 
 fn milvus_container_name() -> String {
     std::env::var("MILVUS_CONTAINER_NAME")
