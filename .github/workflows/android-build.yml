@@ -5,6 +5,7 @@ on:
     branches:
       - android
       - main
+      - feat/pstn-call-android
     paths:
       - 'android/**'
       - '.github/workflows/android-build.yml'
