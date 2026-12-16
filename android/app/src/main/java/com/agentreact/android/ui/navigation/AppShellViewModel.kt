@@ -58,6 +58,7 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
 
     val callController = container.createVoiceCallController(
         ensureThreadId = { chatViewModel.ensureVoiceThread() },
+        knowledgeEnabledProvider = { sessionCoordinator.state.value.knowledgeEnabled },
     )
 
     val pstnCoordinator = container.createPstnCallCoordinator(

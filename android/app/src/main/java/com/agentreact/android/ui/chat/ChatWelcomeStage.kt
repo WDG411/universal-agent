@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.EditNote
@@ -51,7 +52,19 @@ private data class BentoPromptCard(
     val icon: ImageVector,
 )
 
-private val BENTO_QUICK_PROMPTS = listOf(
+private val KNOWLEDGE_PROMPT_CARD = BentoPromptCard(
+    title = "知识库检索",
+    prompt = "检索我的知识库，总结里面的核心资料",
+    icon = Icons.AutoMirrored.Rounded.MenuBook,
+)
+
+private val SUMMARY_PROMPT_CARD = BentoPromptCard(
+    title = "要点提炼",
+    prompt = "帮我提炼这段内容的核心观点和行动清单",
+    icon = Icons.Rounded.AutoAwesome,
+)
+
+private fun quickPromptsFor(knowledgeEnabled: Boolean): List<BentoPromptCard> = listOf(
     BentoPromptCard(
         title = "今日待办",
         prompt = "帮我梳理今天的工作重点和待办清单",
@@ -62,11 +75,7 @@ private val BENTO_QUICK_PROMPTS = listOf(
         prompt = "把这段文字润色成简洁礼貌的邮件",
         icon = Icons.Rounded.EditNote,
     ),
-    BentoPromptCard(
-        title = "知识库检索",
-        prompt = "检索我的知识库，总结里面的核心资料",
-        icon = Icons.AutoMirrored.Rounded.MenuBook,
-    ),
+    if (knowledgeEnabled) KNOWLEDGE_PROMPT_CARD else SUMMARY_PROMPT_CARD,
     BentoPromptCard(
         title = "周末灵感",
         prompt = "给我 3 个周末放松又充实的安排建议",
@@ -77,13 +86,14 @@ private val BENTO_QUICK_PROMPTS = listOf(
 @Composable
 internal fun ChatWelcomeStage(
     voiceLabel: String,
+    knowledgeEnabled: Boolean = true,
     errorMessage: String?,
     onPickPrompt: (String) -> Unit,
     onStartVoiceCall: () -> Unit,
     onOpenPstnCall: () -> Unit,
     onScrollDismissInput: () -> Unit,
 ) {
-    val promptRows = remember { BENTO_QUICK_PROMPTS.chunked(2) }
+    val promptRows = remember(knowledgeEnabled) { quickPromptsFor(knowledgeEnabled).chunked(2) }
     val welcomeListState = rememberLazyListState()
     LaunchedEffect(welcomeListState) {
         snapshotFlow { welcomeListState.isScrollInProgress }
@@ -119,7 +129,11 @@ internal fun ChatWelcomeStage(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "多轮对话 · 知识库检索 · 实时语音 · 代打电话",
+                text = if (knowledgeEnabled) {
+                    "多轮对话 · 知识库检索 · 实时语音 · 代打电话"
+                } else {
+                    "多轮对话 · 实时语音 · 代打电话"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -182,8 +196,8 @@ internal fun ChatWelcomeStage(
         item {
             FlTonalCard(
                 modifier = Modifier.fillMaxWidth(),
-                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 onClick = onOpenPstnCall,
             ) {
@@ -195,13 +209,13 @@ internal fun ChatWelcomeStage(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.secondary),
+                            .background(MaterialTheme.colorScheme.primary),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PhoneForwarded,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondary,
+                            tint = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(22.dp),
                         )
                     }

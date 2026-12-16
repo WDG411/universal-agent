@@ -27,9 +27,25 @@ internal fun PstnSetupSheetRoute(
         onSelectPersona = viewModel.pstnCoordinator::selectPersona,
         onSavePersona = viewModel.pstnCoordinator::savePersona,
         onDeletePersona = viewModel.pstnCoordinator::deletePersona,
-        onSaveTemplate = viewModel.pstnCoordinator::saveTemplate,
+        onSaveTemplate = { title, objective, opening, extra, personaId ->
+            viewModel.pstnCoordinator.saveTemplate(
+                title = title,
+                objectiveTemplate = objective,
+                openingLineTemplate = opening,
+                extraContext = extra,
+                personaId = personaId,
+            )
+        },
         onDeleteTemplate = viewModel.pstnCoordinator::deleteTemplate,
-        onSaveContactNote = viewModel.pstnCoordinator::saveContactNote,
+        onSaveContactNote = { displayName, phone, relationship, notes, preferredPersonaId ->
+            viewModel.pstnCoordinator.saveContactNote(
+                displayName = displayName,
+                phoneNumber = phone,
+                relationship = relationship,
+                notes = notes,
+                preferredPersonaId = preferredPersonaId,
+            )
+        },
         onPrepareCall = viewModel.pstnCoordinator::prepareCall,
         onConfirmStartCall = viewModel.pstnCoordinator::confirmAndStartCall,
         onClearProposal = viewModel.pstnCoordinator::clearProposal,

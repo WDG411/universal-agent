@@ -70,12 +70,19 @@ fun RoleModelPickerSheet(
     catalog: ModelMetaResponse?,
     selectedModels: Map<String, String>,
     isStreaming: Boolean,
+    knowledgeEnabled: Boolean = true,
     onSelectModel: (role: String, modelId: String?) -> Unit,
     onClearAll: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val roles = remember(catalog) {
-        catalog?.roleOptions?.filter { it.models.isNotEmpty() }.orEmpty()
+    val roles = remember(catalog, knowledgeEnabled) {
+        catalog?.roleOptions
+            ?.filter { it.models.isNotEmpty() && (knowledgeEnabled || it.group != "knowledge") }
+            .orEmpty()
+    }
+    val visibleSelectedCount = remember(roles, selectedModels) {
+        val visibleRoleKeys = roles.mapTo(HashSet()) { it.role }
+        selectedModels.count { (role, id) -> role in visibleRoleKeys && id.isNotBlank() }
     }
     var activeRoleKey by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
@@ -113,7 +120,7 @@ fun RoleModelPickerSheet(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
-                    if (selectedModels.isNotEmpty()) {
+                    if (visibleSelectedCount > 0) {
                         TextButton(onClick = onClearAll) {
                             Text("恢复默认")
                         }
@@ -137,7 +144,11 @@ fun RoleModelPickerSheet(
                         modifier = Modifier.padding(vertical = 16.dp),
                     )
                 } else {
-                    val groups = listOf("graph" to "对话流程", "knowledge" to "知识库")
+                    val groups = if (knowledgeEnabled) {
+                        listOf("graph" to "对话流程", "knowledge" to "知识库")
+                    } else {
+                        listOf("graph" to "对话流程")
+                    }
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()

@@ -88,6 +88,7 @@ fun ConsoleScreen(
     viewModel: ConsoleViewModel,
     permissions: Set<String>,
     currentUserId: Int?,
+    knowledgeEnabled: Boolean = true,
     onBack: () -> Unit,
 ) {
     val uiState by viewModel.state.collectAsState()
@@ -196,6 +197,7 @@ fun ConsoleScreen(
                         subTab = uiState.analyticsSubTab,
                         overview = uiState.analytics,
                         loading = uiState.loading,
+                        knowledgeEnabled = knowledgeEnabled,
                         onSelectDays = viewModel::selectAnalyticsDays,
                         onSelectSubTab = viewModel::selectAnalyticsSubTab,
                         onReload = { viewModel.loadTab(ConsoleTab.ANALYTICS, forceRefresh = true) },

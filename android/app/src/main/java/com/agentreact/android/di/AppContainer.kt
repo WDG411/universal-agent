@@ -106,11 +106,13 @@ class AppContainer(
 
     fun createVoiceCallController(
         ensureThreadId: suspend () -> String,
+        knowledgeEnabledProvider: () -> Boolean = { true },
     ): VoiceCallController = VoiceCallController(
         voiceTransport = voiceTransport,
         foregroundGuard = foregroundGuard,
         prefsProvider = { livePrefs.get() },
         ensureThreadId = ensureThreadId,
+        knowledgeEnabledProvider = knowledgeEnabledProvider,
     )
 
     fun createPstnCallCoordinator(

@@ -547,6 +547,8 @@ private fun SettingsRoute(
         ),
         modelsViewModel = viewModel.modelsViewModel,
         knowledgeViewModel = viewModel.knowledgeViewModel,
+        pstnCoordinator = viewModel.pstnCoordinator,
+        contactsRepository = viewModel.contactsRepository,
     )
 }
 
@@ -560,6 +562,7 @@ private fun ConsoleRoute(
         viewModel = viewModel.consoleViewModel,
         permissions = sessionState.userPermissions,
         currentUserId = sessionState.currentUser?.id,
+        knowledgeEnabled = sessionState.knowledgeEnabled,
         onBack = onBack,
     )
 }

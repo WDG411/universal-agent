@@ -63,6 +63,7 @@ import java.io.File
 @Composable
 internal fun SettingsAccountSubPage(
     prefs: AppPreferences,
+    knowledgeEnabled: Boolean = true,
     statusMessage: String?,
     onSaveServerUrl: (String) -> Unit,
 ) {
@@ -79,7 +80,7 @@ internal fun SettingsAccountSubPage(
                 FlSettingRow(
                     icon = Icons.Rounded.AccountCircle,
                     title = prefs.username.ifBlank { "已登录账号" },
-                    subtitle = "已连接，对话与知识库同步中",
+                    subtitle = if (knowledgeEnabled) "已连接，对话与知识库同步中" else "已连接，对话数据同步中",
                 )
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 8.dp),

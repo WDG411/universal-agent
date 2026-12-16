@@ -101,6 +101,7 @@ class VoiceCallController(
     private val foregroundGuard: CallForegroundGuard,
     private val prefsProvider: () -> AppPreferences,
     private val ensureThreadId: suspend () -> String,
+    private val knowledgeEnabledProvider: () -> Boolean = { true },
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
 ) {
@@ -133,7 +134,8 @@ class VoiceCallController(
         currentAssistantText = StringBuilder()
         liveUserCaptionId = null
 
-        val prefs = prefsProvider()
+        val rawPrefs = prefsProvider()
+        val prefs = if (knowledgeEnabledProvider()) rawPrefs else rawPrefs.copy(mountedKbIds = emptySet())
 
         emitAmplitude(0f, force = true)
         fsm.value = CallSessionFsm(active = true)
@@ -175,7 +177,8 @@ class VoiceCallController(
      */
     fun onPreferencesChanged(prefs: AppPreferences) {
         if (!fsm.value.active) return
-        voiceTransport.updateSessionConfig(prefs)
+        val effective = if (knowledgeEnabledProvider()) prefs else prefs.copy(mountedKbIds = emptySet())
+        voiceTransport.updateSessionConfig(effective)
     }
 
     fun toggleMute() {

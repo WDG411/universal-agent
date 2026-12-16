@@ -61,6 +61,7 @@ fun ModelsScreen(
     onOpenDrawer: () -> Unit = {},
     embedded: Boolean = false,
     refreshTrigger: Int = 0,
+    knowledgeEnabled: Boolean = true,
 ) {
     val uiState by viewModel.state.collectAsState()
     val console = uiState.console
@@ -68,6 +69,9 @@ fun ModelsScreen(
     val canManage = console?.canManage == true
     val platformMap = remember(console) { console?.platforms.orEmpty().associateBy { it.id } }
     val modelMap = remember(console) { console?.models.orEmpty().associateBy { it.id } }
+    val visibleRoles = remember(console, knowledgeEnabled) {
+        console?.roles.orEmpty().filter { knowledgeEnabled || it.group != "knowledge" }
+    }
 
     LaunchedEffect(refreshTrigger) {
         viewModel.reload(silent = refreshTrigger > 0 && console != null)
@@ -106,7 +110,7 @@ fun ModelsScreen(
             } else {
                 when (uiState.activeTab) {
                     ModelConsoleTab.ROLES -> RolesTabSection(
-                        roles = console.roles,
+                        roles = visibleRoles,
                         modelMap = modelMap,
                         canManage = canManage,
                         busy = busy,

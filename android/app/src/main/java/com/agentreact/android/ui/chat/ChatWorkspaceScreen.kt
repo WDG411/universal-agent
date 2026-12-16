@@ -374,8 +374,20 @@ fun ChatWorkspaceScreen(
                     isStreaming = isStreaming,
                     knowledgeEnabled = knowledgeEnabled,
                     mountedKbs = mountedKbs,
-                    customModelCount = selectedModels.size,
-                    hasModelCatalog = modelCatalog?.roleOptions?.any { it.models.isNotEmpty() } == true,
+                    customModelCount = remember(modelCatalog, selectedModels, knowledgeEnabled) {
+                        if (knowledgeEnabled) {
+                            selectedModels.size
+                        } else {
+                            val hiddenRoles = modelCatalog?.roleOptions
+                                ?.filter { it.group == "knowledge" }
+                                ?.mapTo(HashSet()) { it.role }
+                                .orEmpty()
+                            selectedModels.count { (role, id) -> role !in hiddenRoles && id.isNotBlank() }
+                        }
+                    },
+                    hasModelCatalog = modelCatalog?.roleOptions?.any {
+                        it.models.isNotEmpty() && (knowledgeEnabled || it.group != "knowledge")
+                    } == true,
                     onRemoveKb = onToggleKb,
                     onHideKeyboard = {
                         focusManager.clearFocus(force = true)
@@ -440,6 +452,7 @@ fun ChatWorkspaceScreen(
                         messages.isEmpty() -> {
                             ChatWelcomeStage(
                                 voiceLabel = voiceLabel,
+                                knowledgeEnabled = knowledgeEnabled,
                                 errorMessage = streamError,
                                 onPickPrompt = { prompt ->
                                     if (!isStreaming) onSendMessage(prompt)
@@ -608,6 +621,7 @@ fun ChatWorkspaceScreen(
             catalog = modelCatalog,
             selectedModels = selectedModels,
             isStreaming = isStreaming,
+            knowledgeEnabled = knowledgeEnabled,
             onSelectModel = onSelectRoleModel,
             onClearAll = onClearRoleModels,
             onDismiss = { showModelSheet = false },

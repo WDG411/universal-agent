@@ -416,7 +416,7 @@ internal fun ChatComposerBar(
                 pendingAttachments = pendingAttachments,
                 onClose = { composerState.showAttachmentSheet = false },
                 onOpenKnowledgeBase = onOpenKnowledgeBase,
-                onStartVoiceCall = onStartVoiceCall,
+                onOpenPstnCall = { onOpenPstnCall("", "", "") },
                 onToggleAttachment = { composerState.toggleAttachment(it) },
                 onAddAttachments = { composerState.addAttachments(it) },
             )

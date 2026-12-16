@@ -66,6 +66,7 @@ internal fun SettingsLanguageDialog(
 
 @Composable
 internal fun SettingsTermsDialog(
+    knowledgeEnabled: Boolean = true,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -80,12 +81,20 @@ internal fun SettingsTermsDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "1. 服务范围\n本客户端用于连接你所配置的智能体服务端，提供对话、知识库检索、模型目录配置及实时语音交互能力。",
+                    text = if (knowledgeEnabled) {
+                        "1. 服务范围\n本客户端用于连接你所配置的智能体服务端，提供对话、知识库检索、模型目录配置及实时语音交互能力。"
+                    } else {
+                        "1. 服务范围\n本客户端用于连接你所配置的智能体服务端，提供对话、模型目录配置及实时语音交互能力。"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = "2. 账号与数据同步\n登录凭证仅用于与当前配置的服务端鉴权并同步你的会话记录与知识库配置；修改服务端地址或退出登录后，本地会话状态将按服务端策略更新。",
+                    text = if (knowledgeEnabled) {
+                        "2. 账号与数据同步\n登录凭证仅用于与当前配置的服务端鉴权并同步你的会话记录与知识库配置；修改服务端地址或退出登录后，本地会话状态将按服务端策略更新。"
+                    } else {
+                        "2. 账号与数据同步\n登录凭证仅用于与当前配置的服务端鉴权并同步你的会话记录与个人配置；修改服务端地址或退出登录后，本地会话状态将按服务端策略更新。"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -172,13 +181,22 @@ internal fun SettingsHelpFeedbackDialog(
 
 @Composable
 internal fun SettingsLogoutDialog(
+    knowledgeEnabled: Boolean = true,
     onDismiss: () -> Unit,
     onConfirmLogout: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("退出登录", fontWeight = FontWeight.SemiBold) },
-        text = { Text("确定要退出当前账号吗？退出后需要重新登录以同步对话与知识库。") },
+        text = {
+            Text(
+                if (knowledgeEnabled) {
+                    "确定要退出当前账号吗？退出后需要重新登录以同步对话与知识库。"
+                } else {
+                    "确定要退出当前账号吗？退出后需要重新登录以同步对话数据。"
+                },
+            )
+        },
         confirmButton = {
             TextButton(onClick = onConfirmLogout) {
                 Text("退出登录", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)

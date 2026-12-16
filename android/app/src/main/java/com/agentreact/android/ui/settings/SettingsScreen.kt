@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PersonOutline
+import androidx.compose.material.icons.rounded.PhoneForwarded
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.BuildConfig
+import com.agentreact.android.core.contacts.DeviceContactsRepository
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.ModelMetaResponse
@@ -55,6 +57,7 @@ import com.agentreact.android.ui.knowledge.KnowledgeScreen
 import com.agentreact.android.ui.knowledge.KnowledgeViewModel
 import com.agentreact.android.ui.models.ModelsScreen
 import com.agentreact.android.ui.models.ModelsViewModel
+import com.agentreact.android.voice.PstnCallCoordinator
 import java.io.File
 
 internal enum class SettingsSubPage(val title: String) {
@@ -64,6 +67,7 @@ internal enum class SettingsSubPage(val title: String) {
     KNOWLEDGE("知识库管理"),
     APPEARANCE("外观"),
     VOICE("朗读音色"),
+    PSTN("代打电话管理"),
     UPDATE("检查更新"),
 }
 
@@ -123,6 +127,8 @@ fun SettingsScreen(
     actions: SettingsActions,
     modelsViewModel: ModelsViewModel,
     knowledgeViewModel: KnowledgeViewModel,
+    pstnCoordinator: PstnCallCoordinator,
+    contactsRepository: DeviceContactsRepository,
 ) {
     val prefs = uiState.prefs
     val voiceConfig = uiState.voiceConfig
@@ -189,6 +195,7 @@ fun SettingsScreen(
         when (activeSubPage) {
             SettingsSubPage.HOME -> actions.onEnsureCurrentUserLoaded()
             SettingsSubPage.VOICE -> actions.onRefreshVoiceConfig()
+            SettingsSubPage.PSTN -> pstnCoordinator.refreshAssets()
             else -> Unit
         }
     }
@@ -241,7 +248,8 @@ fun SettingsScreen(
                     if (
                         activeSubPage == SettingsSubPage.MODELS ||
                         activeSubPage == SettingsSubPage.KNOWLEDGE ||
-                        activeSubPage == SettingsSubPage.VOICE
+                        activeSubPage == SettingsSubPage.VOICE ||
+                        activeSubPage == SettingsSubPage.PSTN
                     ) {
                         IconButton(
                             onClick = {
@@ -251,6 +259,7 @@ fun SettingsScreen(
                                         actions.onRefreshAll()
                                     }
                                     SettingsSubPage.VOICE -> actions.onRefreshVoiceConfig()
+                                    SettingsSubPage.PSTN -> pstnCoordinator.refreshAssets()
                                     else -> actions.onRefreshAll()
                                 }
                             },
@@ -284,6 +293,7 @@ fun SettingsScreen(
 
                 SettingsSubPage.ACCOUNT -> SettingsAccountSubPage(
                     prefs = prefs,
+                    knowledgeEnabled = uiState.knowledgeEnabled,
                     statusMessage = uiState.statusMessage,
                     onSaveServerUrl = actions.onSaveServerUrl,
                 )
@@ -293,6 +303,7 @@ fun SettingsScreen(
                     onOpenDrawer = {},
                     embedded = true,
                     refreshTrigger = modelsRefreshTick,
+                    knowledgeEnabled = uiState.knowledgeEnabled,
                 )
 
                 SettingsSubPage.KNOWLEDGE -> KnowledgeScreen(
@@ -325,6 +336,11 @@ fun SettingsScreen(
                     onOpenModelsConfig = { navigateToSubPage(SettingsSubPage.MODELS) },
                 )
 
+                SettingsSubPage.PSTN -> SettingsPstnSubPage(
+                    pstnCoordinator = pstnCoordinator,
+                    contactsRepository = contactsRepository,
+                )
+
                 SettingsSubPage.UPDATE -> SettingsUpdateSubPage(
                     autoDownloadUpdates = prefs.autoDownloadUpdates,
                     updateState = updateState,
@@ -343,6 +359,7 @@ fun SettingsScreen(
         )
 
         SettingsHomeDialog.TERMS -> SettingsTermsDialog(
+            knowledgeEnabled = uiState.knowledgeEnabled,
             onDismiss = { activeDialog = SettingsHomeDialog.NONE },
         )
 
@@ -357,6 +374,7 @@ fun SettingsScreen(
         )
 
         SettingsHomeDialog.LOGOUT -> SettingsLogoutDialog(
+            knowledgeEnabled = uiState.knowledgeEnabled,
             onDismiss = { activeDialog = SettingsHomeDialog.NONE },
             onConfirmLogout = {
                 activeDialog = SettingsHomeDialog.NONE
@@ -462,6 +480,13 @@ private fun SettingsHomeSubPage(
                     title = "朗读音色",
                     trailingText = voiceSummaryLabel,
                     onClick = { onOpenSubPage(SettingsSubPage.VOICE) },
+                )
+                SettingsRowDivider()
+                SettingsListRow(
+                    icon = Icons.Rounded.PhoneForwarded,
+                    title = "代打电话管理",
+                    trailingText = "分身 / 通讯录 / 模板",
+                    onClick = { onOpenSubPage(SettingsSubPage.PSTN) },
                 )
             }
         }

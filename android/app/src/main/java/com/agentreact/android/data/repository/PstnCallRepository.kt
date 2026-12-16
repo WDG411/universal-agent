@@ -138,6 +138,17 @@ class PstnCallRepository(
         throw IOException(extractErrorMessage(err), err)
     }
 
+    suspend fun deleteContact(id: String) {
+        try {
+            transport.postNoContent(
+                path = "/pstn/contacts/delete",
+                body = PstnDeleteIdRequest(id = id),
+            )
+        } catch (err: IOException) {
+            throw IOException(extractErrorMessage(err), err)
+        }
+    }
+
     suspend fun listRecentCalls(): List<PstnCallRecord> = try {
         transport.getJson<List<PstnCallRecord>>("/pstn/calls")
     } catch (err: IOException) {

@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.network.AnalyticsOverviewResponse
@@ -48,6 +49,13 @@ import com.agentreact.android.ui.theme.FlSectionHeader
 import com.agentreact.android.ui.theme.FlStatusPill
 import com.agentreact.android.ui.theme.FlTableColumn
 
+private data class AnalyticsMetricSpec(
+    val label: String,
+    val value: String,
+    val icon: ImageVector,
+    val accentColor: Color,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AnalyticsTab(
@@ -55,6 +63,7 @@ fun AnalyticsTab(
     subTab: AnalyticsSubTab,
     overview: AnalyticsOverviewResponse?,
     loading: Boolean,
+    knowledgeEnabled: Boolean = true,
     onSelectDays: (Int) -> Unit,
     onSelectSubTab: (AnalyticsSubTab) -> Unit,
     onReload: () -> Unit,
@@ -178,99 +187,135 @@ fun AnalyticsTab(
                 )
             }
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FlMetricCard(
+                val totalCards = buildList {
+                    add(
+                        AnalyticsMetricSpec(
                             label = "注册 / 活跃用户",
                             value = "${overview.totals.totalUsers} / ${overview.totals.activeUsers}",
                             icon = Icons.Rounded.Group,
                             accentColor = primary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        FlMetricCard(
+                        ),
+                    )
+                    add(
+                        AnalyticsMetricSpec(
                             label = "会话总数",
                             value = "${overview.totals.totalThreads}",
                             icon = Icons.Rounded.Forum,
                             accentColor = secondary,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FlMetricCard(
+                        ),
+                    )
+                    add(
+                        AnalyticsMetricSpec(
                             label = "对话总次数",
                             value = "${overview.totals.totalRuns}",
                             icon = Icons.AutoMirrored.Rounded.Chat,
                             accentColor = primary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        FlMetricCard(
+                        ),
+                    )
+                    add(
+                        AnalyticsMetricSpec(
                             label = "平均响应耗时",
                             value = "${overview.totals.avgRunDurationMs} ms",
                             icon = Icons.Rounded.Speed,
                             accentColor = tertiary,
-                            modifier = Modifier.weight(1f),
+                        ),
+                    )
+                    if (knowledgeEnabled) {
+                        add(
+                            AnalyticsMetricSpec(
+                                label = "知识库 / 就绪文档",
+                                value = "${overview.totals.totalKnowledgeBases} / ${overview.totals.readyDocuments}",
+                                icon = Icons.AutoMirrored.Rounded.MenuBook,
+                                accentColor = secondary,
+                            ),
                         )
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FlMetricCard(
-                            label = "知识库 / 就绪文档",
-                            value = "${overview.totals.totalKnowledgeBases} / ${overview.totals.readyDocuments}",
-                            icon = Icons.AutoMirrored.Rounded.MenuBook,
-                            accentColor = secondary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        FlMetricCard(
+                    add(
+                        AnalyticsMetricSpec(
                             label = "模型 / 平台",
                             value = "${overview.totals.totalModels} / ${overview.totals.totalPlatforms}",
                             icon = Icons.Rounded.Memory,
                             accentColor = primary,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FlMetricCard(
+                        ),
+                    )
+                    add(
+                        AnalyticsMetricSpec(
                             label = "启用发信邮箱",
                             value = "${overview.totals.enabledMailAccounts}",
                             icon = Icons.Rounded.Email,
                             accentColor = tertiary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        FlMetricCard(
+                        ),
+                    )
+                    add(
+                        AnalyticsMetricSpec(
                             label = "已发布公告",
                             value = "${overview.totals.publishedAnnouncements}",
                             icon = Icons.Rounded.Campaign,
                             accentColor = secondary,
-                            modifier = Modifier.weight(1f),
-                        )
+                        ),
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    totalCards.chunked(2).forEach { rowCards ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            rowCards.forEach { card ->
+                                FlMetricCard(
+                                    label = card.label,
+                                    value = card.value,
+                                    icon = card.icon,
+                                    accentColor = card.accentColor,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     } else {
-        val dailyColumns = remember {
-            listOf<FlTableColumn<DailyMetricPoint>>(
-                FlTableColumn("date", "日期", 110.dp, sortKey = { it.date }) { pt ->
-                    Text(pt.date, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                },
-                FlTableColumn("dau", "活跃用户", 86.dp, sortKey = { it.activeUsers }) { pt ->
-                    Text("${pt.activeUsers}", style = MaterialTheme.typography.bodySmall)
-                },
-                FlTableColumn("new_u", "新增用户", 86.dp, sortKey = { it.newUsers }) { pt ->
-                    Text("${pt.newUsers}", style = MaterialTheme.typography.bodySmall)
-                },
-                FlTableColumn("runs", "对话次数", 96.dp, sortKey = { it.chatRuns }) { pt ->
-                    Text("${pt.chatRuns} (${pt.chatRunsCompleted}/${pt.chatRunsFailed})", style = MaterialTheme.typography.bodySmall)
-                },
-                FlTableColumn("docs", "上传文档", 86.dp, sortKey = { it.documentsUploaded }) { pt ->
-                    Text("${pt.documentsUploaded}", style = MaterialTheme.typography.bodySmall)
-                },
-                FlTableColumn("mail", "邮件成功/失败", 104.dp, sortKey = { it.mailSent }) { pt ->
-                    Text("${pt.mailSent}/${pt.mailFailed}", style = MaterialTheme.typography.bodySmall)
-                },
-                FlTableColumn("api", "接口请求", 92.dp, sortKey = { it.apiRequests }) { pt ->
-                    Text("${pt.apiRequests}", style = MaterialTheme.typography.bodySmall)
-                },
-            )
+        val dailyColumns = remember(knowledgeEnabled) {
+            buildList<FlTableColumn<DailyMetricPoint>> {
+                add(
+                    FlTableColumn("date", "日期", 110.dp, sortKey = { it.date }) { pt ->
+                        Text(pt.date, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    },
+                )
+                add(
+                    FlTableColumn("dau", "活跃用户", 86.dp, sortKey = { it.activeUsers }) { pt ->
+                        Text("${pt.activeUsers}", style = MaterialTheme.typography.bodySmall)
+                    },
+                )
+                add(
+                    FlTableColumn("new_u", "新增用户", 86.dp, sortKey = { it.newUsers }) { pt ->
+                        Text("${pt.newUsers}", style = MaterialTheme.typography.bodySmall)
+                    },
+                )
+                add(
+                    FlTableColumn("runs", "对话次数", 96.dp, sortKey = { it.chatRuns }) { pt ->
+                        Text("${pt.chatRuns} (${pt.chatRunsCompleted}/${pt.chatRunsFailed})", style = MaterialTheme.typography.bodySmall)
+                    },
+                )
+                if (knowledgeEnabled) {
+                    add(
+                        FlTableColumn("docs", "上传文档", 86.dp, sortKey = { it.documentsUploaded }) { pt ->
+                            Text("${pt.documentsUploaded}", style = MaterialTheme.typography.bodySmall)
+                        },
+                    )
+                }
+                add(
+                    FlTableColumn("mail", "邮件成功/失败", 104.dp, sortKey = { it.mailSent }) { pt ->
+                        Text("${pt.mailSent}/${pt.mailFailed}", style = MaterialTheme.typography.bodySmall)
+                    },
+                )
+                add(
+                    FlTableColumn("api", "接口请求", 92.dp, sortKey = { it.apiRequests }) { pt ->
+                        Text("${pt.apiRequests}", style = MaterialTheme.typography.bodySmall)
+                    },
+                )
+            }
         }
         FlDataTable(
             label = "每日指标",

@@ -214,6 +214,7 @@ class PstnCallCoordinator(
         openingLineTemplate: String = "",
         extraContext: String = "",
         personaId: String? = null,
+        id: String? = null,
     ) {
         val cleanTitle = title.trim()
         val cleanObj = objectiveTemplate.trim()
@@ -223,6 +224,7 @@ class PstnCallCoordinator(
             try {
                 val saved = repository.saveTemplate(
                     PstnTemplateSaveRequest(
+                        id = id?.takeIf { it.isNotBlank() },
                         title = cleanTitle,
                         objectiveTemplate = cleanObj,
                         openingLineTemplate = openingLineTemplate.trim(),
@@ -284,6 +286,7 @@ class PstnCallCoordinator(
         relationship: String,
         notes: String,
         preferredPersonaId: String? = null,
+        id: String? = null,
     ) {
         val cleanPhone = DeviceContactsRepository.normalizePhoneForDial(phoneNumber)
         val cleanName = displayName.trim().ifBlank { cleanPhone }
@@ -293,6 +296,7 @@ class PstnCallCoordinator(
             try {
                 val saved = repository.saveContact(
                     PstnContactSaveRequest(
+                        id = id?.takeIf { it.isNotBlank() },
                         displayName = cleanName,
                         phoneNumber = cleanPhone,
                         relationship = relationship.trim(),
@@ -321,6 +325,42 @@ class PstnCallCoordinator(
                     )
                 }
             }
+        }
+    }
+
+    fun deleteContact(id: String) {
+        if (id.isBlank()) return
+        scope.launch {
+            updateUi { it.copy(isSavingAsset = true, assetStatusMessage = null, error = null) }
+            try {
+                repository.deleteContact(id)
+                updateUi {
+                    it.copy(
+                        isSavingAsset = false,
+                        contacts = it.contacts.filterNot { c -> c.id == id },
+                        assetStatusMessage = "已删除常用联系人",
+                    )
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                updateUi {
+                    it.copy(
+                        isSavingAsset = false,
+                        error = err.message ?: "删除联系人失败",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearFeedbackMessages() {
+        updateUi {
+            it.copy(
+                personaStatusMessage = null,
+                assetStatusMessage = null,
+                error = null,
+            )
         }
     }
 

@@ -92,7 +92,7 @@ fun ComposerAttachmentTray(
     pendingAttachments: List<ComposerAttachment>,
     onClose: () -> Unit,
     onOpenKnowledgeBase: () -> Unit,
-    onStartVoiceCall: () -> Unit,
+    onOpenPstnCall: () -> Unit,
     onToggleAttachment: (ComposerAttachment) -> Unit,
     onAddAttachments: (List<ComposerAttachment>) -> Unit,
 ) {
@@ -258,7 +258,7 @@ fun ComposerAttachmentTray(
                 iconTint = MaterialTheme.colorScheme.primary,
                 onClick = {
                     onClose()
-                    onStartVoiceCall()
+                    onOpenPstnCall()
                 },
                 modifier = Modifier.weight(1f),
             )
