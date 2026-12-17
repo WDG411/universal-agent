@@ -1,6 +1,6 @@
 # AGENTS.md — `agent-react-android`（Android 客户端仓）
 
-本文件用于指导 AI 编码代理在 `agent-react-android` 仓库（`android` 及 `feat/pstn-call-android` 分支）中开展 Android 客户端开发、单测校验与 CI 发版协作。
+本文件用于指导 AI 编码代理在 `agent-react-android` 仓库（`android` 分支）中开展 Android 客户端开发、单测校验与 CI 发版协作。
 
 > **跨仓职责边界**：本仓仅维护 `android/` 客户端代码、`.github/workflows/android-build.yml` 及对应文档。全 Rust 后端网关、Web 前端、数据库架构与实时语音/PSTN 服务端全链路设计统一归档于 `agent-react` 主仓（专题规范见主仓 `docs/voice/*`）；Dell G15 运维编排与语音排障归档于 `agent-react-ops` 仓（见 `docs/voice-runbook.md`）。
 
@@ -45,7 +45,7 @@ android/app/src/main/java/com/agentreact/android/
 
 - **工作流文件**：`.github/workflows/android-build.yml`
 - **PR 门禁**：触发 `./gradlew testDebugUnitTest` 与 `:app:assembleDebug`，全部通过后方可合入。
-- **正式发版（单源反推为拉）**：推送至 Gitee `origin/android`（或直接推送 GitHub `android` / `feat/pstn-call-android` 分支）；Gitee Push Webhook 经 Cloudflare Worker（`https://ci-hook.wdg.ccwu.cc/`）触发 GitHub Actions `workflow_dispatch`，先由 `sync-from-gitee` Job 主动从 Gitee 拉取并同步 GitHub 分支，再执行 `./gradlew testDebugUnitTest` 与固定签名 `:app:assembleRelease`（消费 CI Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEY_ALIAS`、`APP_SECRET_KEY`、`DEPLOY_SECRET`），产物发布至 `android-dev` Pre-release 并回调服务端 Webhook 同步版本信息。
+- **正式发版（单源反推为拉）**：推送至 Gitee `origin/android`（或直接推送 GitHub `android` 分支）；Gitee Push Webhook 经 Cloudflare Worker（`https://ci-hook.wdg.ccwu.cc/`）触发 GitHub Actions `workflow_dispatch`，先由 `sync-from-gitee` Job 主动从 Gitee 拉取并同步 GitHub 分支，再执行 `./gradlew testDebugUnitTest` 与固定签名 `:app:assembleRelease`（消费 CI Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEY_ALIAS`、`APP_SECRET_KEY`、`DEPLOY_SECRET`），产物发布至 `android-dev` Pre-release 并回调服务端 Webhook 同步版本信息。
 - **混淆规则**：修改网络模型或序列化类时同步核查 `android/app/proguard-rules.pro`（已移除 `sherpa-onnx` 规则，保留 `kotlinx.serialization` 与 OkHttp/Okio 规则）。
 
 ## 4. 协作与交付原则

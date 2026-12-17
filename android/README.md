@@ -112,7 +112,7 @@ com.agentreact.android
 ./gradlew :app:assembleRelease --stacktrace
 ```
 
-GitHub Actions（`.github/workflows/android-build.yml`）在 PR 阶段执行 `./gradlew testDebugUnitTest` 与 `:app:assembleDebug` 门禁；正式发版推送 Gitee `origin/android`（或直接推送 GitHub `android` / `feat/pstn-call-android` 分支），由 Cloudflare Worker（`https://ci-hook.wdg.ccwu.cc/`）触发 `workflow_dispatch` 后经 `sync-from-gitee` 主动拉取同步，并执行单测与固定签名 `:app:assembleRelease` 发布至 `android-dev` Pre-release。
+GitHub Actions（`.github/workflows/android-build.yml`）在 PR 阶段执行 `./gradlew testDebugUnitTest` 与 `:app:assembleDebug` 门禁；正式发版推送 Gitee `origin/android`（或直接推送 GitHub `android` 分支），由 Cloudflare Worker（`https://ci-hook.wdg.ccwu.cc/`）触发 `workflow_dispatch` 后经 `sync-from-gitee` 主动拉取同步，并执行单测与固定签名 `:app:assembleRelease` 发布至 `android-dev` Pre-release。
 
 ## Release 混淆（ProGuard / R8）规则清单
 

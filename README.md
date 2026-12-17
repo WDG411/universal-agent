@@ -1,4 +1,4 @@
-# Universal Agent — Android 客户端仓（`android` / `feat/pstn-call-android`）
+# Universal Agent — Android 客户端仓（`android`）
 
 本仓承载 **Universal Agent** 的原生 Android 客户端（Kotlin + Jetpack Compose + Material 3 + LiveKit WebRTC）及其 GitHub Actions CI 固定签名发版流水线。
 
@@ -17,7 +17,7 @@
 ```text
 .
 ├── android/                           # Android 客户端源码与 Gradle 工程（核心开发目录）
-├── .github/workflows/android-build.yml # PR 校验门禁与 android / feat/pstn-call-android 固定签名发版工作流
+├── .github/workflows/android-build.yml # PR 校验门禁与 android 固定签名发版工作流
 ├── AGENTS.md                          # Android 客户端开发、架构约束与 CI 发版规范
 └── android/README.md                  # 客户端模块分层、协议契约、本地命令与 R8 混淆清单
 ```
@@ -49,7 +49,7 @@
 ## CI 与发版流水线
 
 - **PR 门禁（`.github/workflows/android-build.yml`）**：自动运行 `./gradlew testDebugUnitTest` 与 `:app:assembleDebug`。
-- **单源自动发版**：推送 Gitee `origin/android`（或直接推送 GitHub `android` / `feat/pstn-call-android` 分支），Gitee Push Webhook 经 Cloudflare Worker（`https://ci-hook.wdg.ccwu.cc/`）触发 GitHub Actions `workflow_dispatch`，由 `sync-from-gitee` Job 主动拉取 Gitee 同步至 GitHub 镜像仓，随后执行固定签名 `:app:assembleRelease`（使用仓库 Secrets `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEY_ALIAS` / `APP_SECRET_KEY`），自动发布至 GitHub `android-dev` Pre-release 并通过 Webhook（`DEPLOY_SECRET`）回传上线通知。
+- **单源自动发版**：推送 Gitee `origin/android`（或直接推送 GitHub `android` 分支），Gitee Push Webhook 经 Cloudflare Worker（`https://ci-hook.wdg.ccwu.cc/`）触发 GitHub Actions `workflow_dispatch`，由 `sync-from-gitee` Job 主动拉取 Gitee 同步至 GitHub 镜像仓，随后执行固定签名 `:app:assembleRelease`（使用仓库 Secrets `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEY_ALIAS` / `APP_SECRET_KEY`），自动发布至 GitHub `android-dev` Pre-release 并通过 Webhook（`DEPLOY_SECRET`）回传上线通知。
 
 ## 文档索引
 
