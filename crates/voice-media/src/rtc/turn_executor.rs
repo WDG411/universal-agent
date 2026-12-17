@@ -2,9 +2,10 @@
 //!
 //! Guarantees that before any new turn starts:
 //! 1. The previous turn's `CancellationToken` is cancelled.
-//! 2. The previous turn's `JoinHandle` is awaited to full exit (preventing old/new `tts_task`
-//!    interleaving or audio crosstalk).
-//! 3. `PlaybackBuffer::clear_and_resume()` resets the playout queue cleanly.
+//! 2. The previous turn's `JoinHandle` is awaited to full exit (settling & committing its
+//!    exact played/truncated assistant reply before counters are reset, preventing old/new
+//!    `tts_task` interleaving or audio crosstalk).
+//! 3. `PlaybackBuffer::begin_turn()` resets the playout queue and per-turn sample counters cleanly.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use crate::control_tags::PstnControlTag;
 use crate::greeting::is_pure_greeting;
 use crate::llm_client::ChatTurnRequest;
-use crate::playback::PlaybackBuffer;
+use crate::playback::{PlaybackBuffer, PlaybackTurnStats};
 use crate::pstn_policy::{merge_whisper_hints_into_prompt, resolve_end_call_reason};
 use crate::rtc::registry::VoiceEngine;
 use crate::rtc::room_session::touch_activity;
@@ -24,11 +25,14 @@ use crate::rtc::turn_tts::{
     drain_playback_until_done, spawn_tts_synthesis_task, TtsTaskPipeline,
 };
 use crate::rtc::SignalingBus;
-use crate::rtc_control::{MutableSessionState, TurnTrigger};
+use crate::rtc_control::{MutableSessionState, TurnTrigger, UtteranceMetrics};
 use crate::signaling::{ClientControlCommand, SignalingPayload};
+use crate::timeline::{emit_timeline_jsonl, now_unix_ms, TurnTimelineRecord};
+use crate::truncation::{truncate_interrupted_reply, TruncationInput, TruncationOutcome};
 
 /// Dependencies bundled for `spawn_turn_executor`.
 pub(crate) struct TurnExecutorDeps {
+    pub room_name: String,
     pub engine: VoiceEngine,
     pub signaling: SignalingBus,
     pub playback: Arc<PlaybackBuffer>,
@@ -46,14 +50,17 @@ enum TurnMode {
         is_first_valid_turn: bool,
         is_pstn_call: bool,
         system_prompt_override: Option<String>,
+        metrics: Option<UtteranceMetrics>,
     },
     DirectOpening {
         opening_text: String,
+        is_pstn_call: bool,
     },
 }
 
 /// Self-contained parameters for a single voice assistant turn.
 struct VoiceTurnRequest {
+    room_name: String,
     signaling: SignalingBus,
     playback: Arc<PlaybackBuffer>,
     turn_id: String,
@@ -88,8 +95,254 @@ impl Drop for ActiveTurnCleanupGuard {
     }
 }
 
+/// Pure settlement decision computed after `drain_playback_until_done` across all three
+/// turn execution paths (`Chat`, `GreetingFastPath`, `DirectOpening`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TurnSettlementDecision {
+    pub should_commit: bool,
+    pub user_text_to_commit: Option<String>,
+    pub assistant_text_to_commit: String,
+    pub barge_in_outcome: &'static str,
+    pub effective_played_ms: u64,
+    pub truncation_method: Option<&'static str>,
+    pub kept_chars: Option<usize>,
+    pub total_chars: Option<usize>,
+}
+
+/// Resolves what (if anything) should be persisted via `/api/chat/voice-commit` once
+/// a turn completes or is cancelled by barge-in.
+pub(crate) fn resolve_turn_settlement(
+    cancelled: bool,
+    full_reply: &str,
+    playback_stats: PlaybackTurnStats,
+    tts_completed: bool,
+    speed: f32,
+    should_commit_assistant: bool,
+    commit_user_text: Option<&str>,
+) -> TurnSettlementDecision {
+    let trimmed_reply = full_reply.trim();
+    let total_chars = (!trimmed_reply.is_empty()).then(|| trimmed_reply.chars().count());
+    let user_text_owned = commit_user_text
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    if !cancelled {
+        let has_assistant = should_commit_assistant && !trimmed_reply.is_empty();
+        let should_commit = has_assistant || user_text_owned.is_some();
+        return TurnSettlementDecision {
+            should_commit,
+            user_text_to_commit: user_text_owned,
+            assistant_text_to_commit: if has_assistant {
+                trimmed_reply.to_string()
+            } else {
+                String::new()
+            },
+            barge_in_outcome: "completed",
+            effective_played_ms: playback_stats.played_ms(),
+            truncation_method: None,
+            kept_chars: total_chars,
+            total_chars,
+        };
+    }
+
+    let trunc = truncate_interrupted_reply(&TruncationInput::new(
+        trimmed_reply,
+        playback_stats.played_samples,
+        playback_stats.synthesized_samples,
+        tts_completed,
+        speed,
+    ));
+
+    match trunc {
+        TruncationOutcome::Unheard => TurnSettlementDecision {
+            should_commit: user_text_owned.is_some(),
+            user_text_to_commit: user_text_owned,
+            assistant_text_to_commit: String::new(),
+            barge_in_outcome: "hard_cancel_before_audio",
+            effective_played_ms: 0,
+            truncation_method: None,
+            kept_chars: Some(0),
+            total_chars,
+        },
+        TruncationOutcome::Truncated {
+            text,
+            effective_played_ms,
+            kept_chars,
+            total_chars: tc,
+            method,
+        } => {
+            let has_assistant = should_commit_assistant && !text.is_empty();
+            TurnSettlementDecision {
+                should_commit: has_assistant || user_text_owned.is_some(),
+                user_text_to_commit: user_text_owned,
+                assistant_text_to_commit: if has_assistant { text } else { String::new() },
+                barge_in_outcome: "hard_cancel_truncated",
+                effective_played_ms,
+                truncation_method: Some(method),
+                kept_chars: Some(kept_chars),
+                total_chars: Some(tc),
+            }
+        }
+        TruncationOutcome::Full {
+            text,
+            effective_played_ms,
+        } => {
+            let has_assistant = should_commit_assistant && !text.is_empty();
+            TurnSettlementDecision {
+                should_commit: has_assistant || user_text_owned.is_some(),
+                user_text_to_commit: user_text_owned,
+                assistant_text_to_commit: if has_assistant { text } else { String::new() },
+                barge_in_outcome: "hard_cancel_full",
+                effective_played_ms,
+                truncation_method: Some("ratio_full"),
+                kept_chars: total_chars,
+                total_chars,
+            }
+        }
+    }
+}
+
+struct SettlementContext<'a> {
+    mode: &'static str,
+    is_pstn: bool,
+    full_reply: &'a str,
+    tts_completed: bool,
+    should_commit_assistant: bool,
+    commit_user_text: Option<&'a str>,
+    model_id: Option<&'a str>,
+    total_tokens: u64,
+    llm_ttft_ms: Option<u32>,
+    ttfa_ms: Option<u32>,
+    turn_start: Instant,
+    metrics: Option<&'a UtteranceMetrics>,
+    post_commit_warmup: Option<(&'static str, Option<String>)>,
+}
+
+async fn settle_and_commit_turn(
+    engine: &VoiceEngine,
+    req: &VoiceTurnRequest,
+    ctx: SettlementContext<'_>,
+) -> TurnSettlementDecision {
+    let stats = req.playback.turn_stats();
+    let cancelled = req.cancel.is_cancelled();
+    let decision = resolve_turn_settlement(
+        cancelled,
+        ctx.full_reply,
+        stats,
+        ctx.tts_completed,
+        req.speed,
+        ctx.should_commit_assistant,
+        ctx.commit_user_text,
+    );
+
+    if decision.should_commit || ctx.post_commit_warmup.is_some() {
+        let client = engine.llm_client.clone();
+        let warmup_engine = engine.clone();
+        let thread_id = req.thread_id.clone();
+        let jwt = req.user_jwt.clone();
+        let user_text = decision.user_text_to_commit.clone();
+        let assistant_text = decision.assistant_text_to_commit.clone();
+        let model_id = ctx.model_id.map(ToString::to_string);
+        let total_tokens = ctx.total_tokens;
+        let should_commit = decision.should_commit;
+        let post_warmup = ctx.post_commit_warmup;
+        let voice_id = req.voice_id.clone();
+        let models = req.models.clone();
+
+        if cancelled && should_commit {
+            // Interrupted turns await DB commit (bounded to 800ms) inside the exiting turn task
+            // so the next interrupting turn's `voice-prepare` always sees the truncated reply
+            // in strict chronological order without blocking healthy completed turns.
+            let _ = tokio::time::timeout(
+                Duration::from_millis(800),
+                client.commit_voice_turn(
+                    &thread_id,
+                    &jwt,
+                    user_text.as_deref(),
+                    &assistant_text,
+                    model_id.as_deref(),
+                    total_tokens,
+                ),
+            )
+            .await;
+            if let Some((reason, sys_prompt)) = post_warmup {
+                warmup_engine.spawn_session_warmup(
+                    reason,
+                    thread_id,
+                    jwt,
+                    voice_id,
+                    models,
+                    sys_prompt,
+                );
+            }
+        } else {
+            tokio::spawn(async move {
+                if should_commit {
+                    client
+                        .commit_voice_turn(
+                            &thread_id,
+                            &jwt,
+                            user_text.as_deref(),
+                            &assistant_text,
+                            model_id.as_deref(),
+                            total_tokens,
+                        )
+                        .await;
+                }
+                if let Some((reason, sys_prompt)) = post_warmup {
+                    warmup_engine.spawn_session_warmup(
+                        reason,
+                        thread_id,
+                        jwt,
+                        voice_id,
+                        models,
+                        sys_prompt,
+                    );
+                }
+            });
+        }
+    }
+
+    let tts_ttfa_ms = match (ctx.ttfa_ms, ctx.llm_ttft_ms) {
+        (Some(ttfa), Some(llm)) => Some(ttfa.saturating_sub(llm)),
+        _ => None,
+    };
+    let e2e_ms = ctx.turn_start.elapsed().as_millis() as u32;
+
+    emit_timeline_jsonl(&TurnTimelineRecord {
+        ts_ms: now_unix_ms(),
+        kind: "turn_summary",
+        room: req.room_name.clone(),
+        turn_id: req.turn_id.clone(),
+        mode: ctx.mode,
+        is_pstn: ctx.is_pstn,
+        barge_in_outcome: decision.barge_in_outcome,
+        vad_speech_ms: ctx.metrics.and_then(|m| m.vad_speech_ms),
+        turn_pred_prob: ctx.metrics.and_then(|m| m.turn_pred_prob),
+        turn_pred_mode: ctx.metrics.and_then(|m| m.turn_pred_mode.clone()),
+        turn_pred_lat_ms: ctx.metrics.and_then(|m| m.turn_pred_lat_ms),
+        sensevoice_ms: ctx.metrics.and_then(|m| m.sensevoice_ms),
+        llm_ttft_ms: ctx.llm_ttft_ms,
+        tts_ttfa_ms,
+        ttfa_ms: ctx.ttfa_ms,
+        e2e_ms,
+        played_ms: stats.played_ms(),
+        effective_played_ms: decision.effective_played_ms,
+        synthesized_ms: stats.synthesized_ms(),
+        tts_completed: ctx.tts_completed,
+        truncation_method: decision.truncation_method,
+        kept_chars: decision.kept_chars,
+        total_chars: decision.total_chars,
+        committed: decision.should_commit,
+    });
+
+    decision
+}
+
 pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHandle<()> {
     let TurnExecutorDeps {
+        room_name,
         engine,
         signaling,
         playback,
@@ -116,6 +369,7 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
                 TurnTrigger::UserUtterance {
                     text,
                     from_client_text_turn,
+                    metrics,
                 } => {
                     let cleaned = text.trim().to_string();
                     if cleaned.is_empty() {
@@ -153,6 +407,7 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
                         is_first_valid_turn: valid_user_turns == 1,
                         is_pstn_call,
                         system_prompt_override: sys_override,
+                        metrics,
                     }
                 }
                 TurnTrigger::OpeningLine { text } => {
@@ -160,15 +415,21 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
                     if cleaned.is_empty() {
                         continue;
                     }
-                    let blocked = session_state
+                    let (blocked, is_pstn_call) = session_state
                         .lock()
-                        .map(|s| s.human_takeover || s.is_pstn_audio_gated() || s.remote_speech_started)
-                        .unwrap_or(false);
+                        .map(|s| {
+                            (
+                                s.human_takeover || s.is_pstn_audio_gated() || s.remote_speech_started,
+                                s.is_pstn_call(),
+                            )
+                        })
+                        .unwrap_or((false, false));
                     if blocked || valid_user_turns > 0 {
                         continue;
                     }
                     TurnMode::DirectOpening {
                         opening_text: cleaned,
+                        is_pstn_call,
                     }
                 }
                 TurnTrigger::WhisperSpeakNow { hint } => {
@@ -200,6 +461,7 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
                         is_first_valid_turn: false,
                         is_pstn_call,
                         system_prompt_override: prompt,
+                        metrics: None,
                     }
                 }
             };
@@ -219,7 +481,8 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
             if let Some(prev_handle) = active_turn_handle.take() {
                 let _ = prev_handle.await;
             }
-            playback.clear_and_resume();
+            // Reset per-turn sample counters strictly AFTER previous turn has settled its snapshot.
+            playback.begin_turn();
 
             let (thread_id, voice_id, speed, models, kb_ids) = {
                 let st = session_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -237,6 +500,7 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
             let tid = turn_id.clone();
             let active_ref = active_turn_cancel.clone();
             let req = VoiceTurnRequest {
+                room_name: room_name.clone(),
                 signaling: signaling.clone(),
                 playback: playback.clone(),
                 turn_id: turn_id.clone(),
@@ -275,6 +539,7 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
 
 /// First valid user turn pure greeting fast-path: strictly disabled in PSTN outbound/inbound
 /// mode so callee greetings like "喂？你好" always go through the PSTN task prompt.
+#[allow(clippy::too_many_arguments)]
 async fn try_greeting_fast_path(
     engine: &VoiceEngine,
     req: &VoiceTurnRequest,
@@ -282,6 +547,7 @@ async fn try_greeting_fast_path(
     is_first_valid_turn: bool,
     is_pstn_call: bool,
     system_prompt_override: Option<String>,
+    metrics: Option<&UtteranceMetrics>,
     turn_start: Instant,
 ) -> bool {
     if is_pstn_call || !is_first_valid_turn || !is_pure_greeting(user_text) {
@@ -300,36 +566,29 @@ async fn try_greeting_fast_path(
         })
         .await;
 
-    let commit_engine = engine.clone();
-    let commit_client = engine.llm_client.clone();
-    let commit_thread = req.thread_id.clone();
-    let commit_jwt = req.user_jwt.clone();
-    let commit_user = user_text.to_string();
-    let commit_reply = cached.text.clone();
-    let commit_voice = req.voice_id.clone();
-    let commit_models = req.models.clone();
-    tokio::spawn(async move {
-        commit_client
-            .commit_voice_turn(
-                &commit_thread,
-                &commit_jwt,
-                Some(&commit_user),
-                &commit_reply,
-                None,
-                0,
-            )
-            .await;
-        commit_engine.spawn_session_warmup(
-            "greeting_fast_path",
-            commit_thread,
-            commit_jwt,
-            commit_voice,
-            commit_models,
-            system_prompt_override,
-        );
-    });
-
     drain_playback_until_done(req.playback.as_ref(), &req.cancel).await;
+
+    let decision = settle_and_commit_turn(
+        engine,
+        req,
+        SettlementContext {
+            mode: "greeting_fast_path",
+            is_pstn: false,
+            full_reply: &cached.text,
+            tts_completed: true,
+            should_commit_assistant: true,
+            commit_user_text: Some(user_text),
+            model_id: None,
+            total_tokens: 0,
+            llm_ttft_ms: None,
+            ttfa_ms: Some(ttfa_ms),
+            turn_start,
+            metrics,
+            post_commit_warmup: Some(("greeting_fast_path", system_prompt_override)),
+        },
+    )
+    .await;
+
     if !req.cancel.is_cancelled() {
         let e2e_ms = turn_start.elapsed().as_millis() as u32;
         eprintln!(
@@ -343,6 +602,11 @@ async fn try_greeting_fast_path(
                 e2e_ms,
             })
             .await;
+    } else {
+        eprintln!(
+            "[voice-media] turn={} GREETING_FAST_PATH interrupted outcome={} committed={}",
+            req.turn_id, decision.barge_in_outcome, decision.should_commit
+        );
     }
     true
 }
@@ -351,6 +615,7 @@ async fn execute_direct_opening(
     engine: &VoiceEngine,
     req: &VoiceTurnRequest,
     opening_text: &str,
+    is_pstn_call: bool,
     turn_start: Instant,
 ) -> Result<(), String> {
     let first_audio_ms = Arc::new(AtomicU64::new(0));
@@ -387,28 +652,45 @@ async fn execute_direct_opening(
         })
         .await;
 
-    let _ = tts_task.await;
+    let tts_completed = tts_task.await.unwrap_or(false);
     drain_playback_until_done(req.playback.as_ref(), &req.cancel).await;
 
+    let ttfa_raw = first_audio_ms.load(Ordering::Relaxed) as u32;
+    let decision = settle_and_commit_turn(
+        engine,
+        req,
+        SettlementContext {
+            mode: "direct_opening",
+            is_pstn: is_pstn_call,
+            full_reply: opening_text,
+            tts_completed,
+            should_commit_assistant: true,
+            commit_user_text: None,
+            model_id: None,
+            total_tokens: 0,
+            llm_ttft_ms: None,
+            ttfa_ms: (ttfa_raw > 0).then_some(ttfa_raw),
+            turn_start,
+            metrics: None,
+            post_commit_warmup: None,
+        },
+    )
+    .await;
+
     if !req.cancel.is_cancelled() {
-        let client = engine.llm_client.clone();
-        let thread_id = req.thread_id.clone();
-        let jwt = req.user_jwt.clone();
-        let reply = opening_text.to_string();
-        tokio::spawn(async move {
-            client
-                .commit_voice_turn(&thread_id, &jwt, None, &reply, None, 0)
-                .await;
-        });
-        let ttfa_ms = first_audio_ms.load(Ordering::Relaxed) as u32;
         let e2e_ms = turn_start.elapsed().as_millis() as u32;
         req.signaling
             .publish(SignalingPayload::TurnDone {
                 turn_id: req.turn_id.clone(),
-                ttfa_ms,
+                ttfa_ms: ttfa_raw,
                 e2e_ms,
             })
             .await;
+    } else {
+        eprintln!(
+            "[voice-media] turn={} PSTN opening interrupted outcome={} committed={}",
+            req.turn_id, decision.barge_in_outcome, decision.should_commit
+        );
     }
     Ok(())
 }
@@ -421,26 +703,39 @@ async fn execute_voice_turn(engine: &VoiceEngine, req: VoiceTurnRequest) -> Resu
         })
         .await;
 
-    let (user_text, is_first_valid_turn, is_pstn_call, system_prompt_override) = match &req.mode {
-        TurnMode::DirectOpening { opening_text } => {
-            eprintln!(
-                "[voice-media] turn={} PSTN opening thread={} voice={} text={:?}",
-                req.turn_id, req.thread_id, req.voice_id, opening_text
-            );
-            return execute_direct_opening(engine, &req, opening_text, turn_start).await;
-        }
-        TurnMode::Chat {
-            user_text,
-            is_first_valid_turn,
-            is_pstn_call,
-            system_prompt_override,
-        } => (
-            user_text.clone(),
-            *is_first_valid_turn,
-            *is_pstn_call,
-            system_prompt_override.clone(),
-        ),
-    };
+    let (user_text, is_first_valid_turn, is_pstn_call, system_prompt_override, metrics) =
+        match &req.mode {
+            TurnMode::DirectOpening {
+                opening_text,
+                is_pstn_call,
+            } => {
+                eprintln!(
+                    "[voice-media] turn={} PSTN opening thread={} voice={} text={:?}",
+                    req.turn_id, req.thread_id, req.voice_id, opening_text
+                );
+                return execute_direct_opening(
+                    engine,
+                    &req,
+                    opening_text,
+                    *is_pstn_call,
+                    turn_start,
+                )
+                .await;
+            }
+            TurnMode::Chat {
+                user_text,
+                is_first_valid_turn,
+                is_pstn_call,
+                system_prompt_override,
+                metrics,
+            } => (
+                user_text.clone(),
+                *is_first_valid_turn,
+                *is_pstn_call,
+                system_prompt_override.clone(),
+                metrics.clone(),
+            ),
+        };
 
     let first_llm_ms = Arc::new(AtomicU64::new(0));
     let first_audio_ms = Arc::new(AtomicU64::new(0));
@@ -456,6 +751,7 @@ async fn execute_voice_turn(engine: &VoiceEngine, req: VoiceTurnRequest) -> Resu
         is_first_valid_turn,
         is_pstn_call,
         system_prompt_override.clone(),
+        metrics.as_ref(),
         turn_start,
     )
     .await
@@ -548,28 +844,79 @@ async fn execute_voice_turn(engine: &VoiceEngine, req: VoiceTurnRequest) -> Resu
     drop(clause_tx);
     let _ = tag_task.await;
 
-    if let Err(err) = llm_res {
-        tts_cancel.cancel();
-        let _ = tts_task.await;
-        return Err(err);
-    }
+    let llm_out = match llm_res {
+        Ok(out) => out,
+        Err(err) => {
+            tts_cancel.cancel();
+            let _ = tts_task.await;
+            let stats = req.playback.turn_stats();
+            emit_timeline_jsonl(&TurnTimelineRecord {
+                ts_ms: now_unix_ms(),
+                kind: "turn_summary",
+                room: req.room_name.clone(),
+                turn_id: req.turn_id.clone(),
+                mode: "chat",
+                is_pstn: is_pstn_call,
+                barge_in_outcome: "error",
+                vad_speech_ms: metrics.as_ref().and_then(|m| m.vad_speech_ms),
+                turn_pred_prob: metrics.as_ref().and_then(|m| m.turn_pred_prob),
+                turn_pred_mode: metrics.as_ref().and_then(|m| m.turn_pred_mode.clone()),
+                turn_pred_lat_ms: metrics.as_ref().and_then(|m| m.turn_pred_lat_ms),
+                sensevoice_ms: metrics.as_ref().and_then(|m| m.sensevoice_ms),
+                llm_ttft_ms: None,
+                tts_ttfa_ms: None,
+                ttfa_ms: None,
+                e2e_ms: turn_start.elapsed().as_millis() as u32,
+                played_ms: stats.played_ms(),
+                effective_played_ms: 0,
+                synthesized_ms: stats.synthesized_ms(),
+                tts_completed: false,
+                truncation_method: None,
+                kept_chars: None,
+                total_chars: None,
+                committed: false,
+            });
+            return Err(err);
+        }
+    };
 
-    let _ = tts_task.await;
+    let tts_completed = tts_task.await.unwrap_or(false);
     drain_playback_until_done(req.playback.as_ref(), &req.cancel).await;
 
+    let llm_ttft_raw = first_llm_ms.load(Ordering::Relaxed) as u32;
+    let ttfa_raw = first_audio_ms.load(Ordering::Relaxed) as u32;
+    let decision = settle_and_commit_turn(
+        engine,
+        &req,
+        SettlementContext {
+            mode: "chat",
+            is_pstn: is_pstn_call,
+            full_reply: &llm_out.full_reply,
+            tts_completed,
+            should_commit_assistant: llm_out.prepared_via_voice_prepare,
+            commit_user_text: None,
+            model_id: llm_out.model_id.as_deref(),
+            total_tokens: llm_out.total_tokens,
+            llm_ttft_ms: (llm_ttft_raw > 0).then_some(llm_ttft_raw),
+            ttfa_ms: (ttfa_raw > 0).then_some(ttfa_raw),
+            turn_start,
+            metrics: metrics.as_ref(),
+            post_commit_warmup: None,
+        },
+    )
+    .await;
+
     if !req.cancel.is_cancelled() {
-        let llm_ttft_ms = first_llm_ms.load(Ordering::Relaxed) as u32;
-        let ttfa_ms = first_audio_ms.load(Ordering::Relaxed) as u32;
-        let tts_ttfa_ms = ttfa_ms.saturating_sub(llm_ttft_ms);
+        let tts_ttfa_ms = ttfa_raw.saturating_sub(llm_ttft_raw);
         let e2e_ms = turn_start.elapsed().as_millis() as u32;
         eprintln!(
             "[voice-media] turn={} done llm_ttft_ms={} tts_ttfa_ms={} ttfa_ms={} e2e_ms={}",
-            req.turn_id, llm_ttft_ms, tts_ttfa_ms, ttfa_ms, e2e_ms
+            req.turn_id, llm_ttft_raw, tts_ttfa_ms, ttfa_raw, e2e_ms
         );
         req.signaling
             .publish(SignalingPayload::TurnDone {
                 turn_id: req.turn_id,
-                ttfa_ms,
+                ttfa_ms: ttfa_raw,
                 e2e_ms,
             })
             .await;
@@ -587,6 +934,110 @@ async fn execute_voice_turn(engine: &VoiceEngine, req: VoiceTurnRequest) -> Resu
                 }
             }
         }
+    } else {
+        eprintln!(
+            "[voice-media] turn={} interrupted outcome={} played_ms={} eff_ms={} committed={} reply_committed={:?}",
+            req.turn_id,
+            decision.barge_in_outcome,
+            req.playback.turn_stats().played_ms(),
+            decision.effective_played_ms,
+            decision.should_commit,
+            decision.assistant_text_to_commit,
+        );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::OUTPUT_SAMPLE_RATE_HZ;
+    use crate::truncation::INTERRUPTED_SUFFIX;
+
+    fn samples_ms(ms: u64) -> u64 {
+        (ms * OUTPUT_SAMPLE_RATE_HZ as u64) / 1000
+    }
+
+    #[test]
+    fn settlement_truncates_chat_reply_by_played_ratio_after_clear_and_resume_snapshot() {
+        let pb = PlaybackBuffer::new();
+        pb.begin_turn();
+        // Synthesized 6000ms of audio, played 1950ms (effective = 1800ms = 30%)
+        pb.push_pcm24k(&vec![4_000i16; samples_ms(6000) as usize]);
+        let mut frame = vec![0i16; 480];
+        let frames_for_1950ms = (samples_ms(1950) / 480) as usize; // 97 frames = 1940ms
+        for _ in 0..frames_for_1950ms {
+            assert!(pb.pop_frame_20ms(&mut frame));
+        }
+
+        // Simulate uplink HardCancel clearing buffer BEFORE turn_executor reads stats
+        pb.clear_and_resume();
+        let snap = pb.turn_stats();
+        assert!(snap.played_samples > 0);
+
+        let reply = "好的，今天北京天气晴朗，最高气温二十五度，非常适合出门散步。";
+        let dec = resolve_turn_settlement(true, reply, snap, true, 1.0, true, None);
+        assert!(dec.should_commit);
+        assert_eq!(dec.barge_in_outcome, "hard_cancel_truncated");
+        assert_eq!(dec.truncation_method, Some("ratio"));
+        assert_eq!(
+            dec.assistant_text_to_commit,
+            format!("好的，今天北京天气晴朗{}", INTERRUPTED_SUFFIX)
+        );
+    }
+
+    #[test]
+    fn settlement_skips_empty_assistant_commit_when_cancelled_before_audible_playout() {
+        let stats = PlaybackTurnStats {
+            played_samples: samples_ms(120), // <= 150ms pipeline latency -> 0 audible
+            synthesized_samples: samples_ms(4000),
+        };
+        let dec = resolve_turn_settlement(
+            true,
+            "这个价格包含上门安装和两年质保。",
+            stats,
+            true,
+            1.0,
+            true,
+            None,
+        );
+        assert!(!dec.should_commit);
+        assert!(dec.assistant_text_to_commit.is_empty());
+        assert_eq!(dec.barge_in_outcome, "hard_cancel_before_audio");
+    }
+
+    #[test]
+    fn settlement_handles_direct_opening_and_greeting_fast_path_interruption_consistently() {
+        // 1. DirectOpening (PSTN) interrupted halfway -> commits truncated opening
+        let opening = "您好，请问是张先生吗，我这边是向时的语音助手，想跟您确认一下明天下午的预约时间。";
+        let stats_half = PlaybackTurnStats {
+            played_samples: samples_ms(2150), // effective 2000ms / 5000ms = 40%
+            synthesized_samples: samples_ms(5000),
+        };
+        let opening_dec =
+            resolve_turn_settlement(true, opening, stats_half, true, 1.0, true, None);
+        assert!(opening_dec.should_commit);
+        assert_eq!(opening_dec.barge_in_outcome, "hard_cancel_truncated");
+        assert!(opening_dec.assistant_text_to_commit.ends_with(INTERRUPTED_SUFFIX));
+        assert!(opening_dec.assistant_text_to_commit.starts_with("您好"));
+
+        // 2. GreetingFastPath interrupted before audio -> commits user_text only (no empty suffix)
+        let stats_zero = PlaybackTurnStats {
+            played_samples: samples_ms(80),
+            synthesized_samples: samples_ms(2000),
+        };
+        let greet_dec = resolve_turn_settlement(
+            true,
+            "你好呀，有什么我可以帮你的？",
+            stats_zero,
+            true,
+            1.0,
+            true,
+            Some("你好"),
+        );
+        assert!(greet_dec.should_commit);
+        assert_eq!(greet_dec.user_text_to_commit.as_deref(), Some("你好"));
+        assert!(greet_dec.assistant_text_to_commit.is_empty());
+        assert_eq!(greet_dec.barge_in_outcome, "hard_cancel_before_audio");
+    }
 }

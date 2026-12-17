@@ -6,6 +6,7 @@
 //! - `AsrMode::SenseVoice`: Silero VAD v5 + SenseVoiceSmall utterance recognition only
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::asr_sensevoice::{OfflineAsrEngine, OfflineAsrResult};
 use crate::asr_streaming::{StreamingAsrEngine, StreamingAsrSession};
@@ -58,6 +59,8 @@ pub struct FinalUtterance {
     pub emotion: String,
     pub event: String,
     pub engine: String,
+    pub speech_ms: u32,
+    pub sensevoice_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -490,6 +493,7 @@ impl TurnAsrPipeline {
                 if s.is_empty() { None } else { Some(s) }
             });
 
+        let captured_speech_ms = self.speech_ms;
         self.vad.reset();
         self.in_speech = false;
         self.speech_ms = 0;
@@ -510,6 +514,7 @@ impl TurnAsrPipeline {
         let mut rejected_non_speech = false;
         let offline_hit = if let Some(ref offline) = self.offline {
             if self.utterance_pcm.len() >= 1600 {
+                let sv_start = Instant::now();
                 match offline.transcribe_pcm_16k(&self.utterance_pcm) {
                     Ok(OfflineAsrResult {
                         text,
@@ -517,6 +522,7 @@ impl TurnAsrPipeline {
                         emotion,
                         event,
                     }) => {
+                        let sv_ms = sv_start.elapsed().as_millis() as u32;
                         if UtteranceFilter::is_non_speech_event(&event) {
                             rejected_non_speech = true;
                             None
@@ -535,6 +541,8 @@ impl TurnAsrPipeline {
                                 emotion,
                                 event,
                                 engine,
+                                speech_ms: captured_speech_ms,
+                                sensevoice_ms: Some(sv_ms),
                             })
                         } else {
                             None
@@ -574,6 +582,8 @@ impl TurnAsrPipeline {
                 emotion: String::new(),
                 event: String::new(),
                 engine: streaming_engine_name.to_string(),
+                speech_ms: captured_speech_ms,
+                sensevoice_ms: None,
             })
     }
 }

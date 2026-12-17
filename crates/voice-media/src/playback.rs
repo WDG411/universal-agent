@@ -21,6 +21,29 @@ use crate::audio::{EnvelopeState, FadeEnvelope, DEFAULT_FRAME_SAMPLES_24K, OUTPU
 /// so playout always lands smoothly on zero with no step-discontinuity click.
 const TAIL_TAPER_SAMPLES_24K: usize = 96;
 
+/// Short smooth fade-in applied on `ResumePlayback` after a `SoftPause` so resuming
+/// from silence never produces an audible step-click.
+const RESUME_FADE_IN_MS: u32 = 15;
+
+/// Atomic per-turn audio progress snapshot (24kHz mono samples).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlaybackTurnStats {
+    pub played_samples: u64,
+    pub synthesized_samples: u64,
+}
+
+impl PlaybackTurnStats {
+    #[inline]
+    pub fn played_ms(&self) -> u64 {
+        (self.played_samples.saturating_mul(1000)) / OUTPUT_SAMPLE_RATE_HZ as u64
+    }
+
+    #[inline]
+    pub fn synthesized_ms(&self) -> u64 {
+        (self.synthesized_samples.saturating_mul(1000)) / OUTPUT_SAMPLE_RATE_HZ as u64
+    }
+}
+
 /// Sink abstraction allowing TTS clients to push 24kHz PCM without depending on LiveKit.
 pub trait PcmAudioSink: Send + Sync {
     fn push_pcm24k(&self, pcm: &[i16]);
@@ -30,6 +53,12 @@ struct PlaybackInner {
     samples: VecDeque<i16>,
     soft_paused: bool,
     fade: FadeEnvelope,
+    turn_synthesized_samples: u64,
+    turn_played_samples: u64,
+    /// Snapshot frozen at the first `clear_and_resume()` of an active turn so a
+    /// concurrent barge-in (`clear_and_resume()` before `cancel()`) never zeroes
+    /// out `played_samples` before `turn_executor` reads it for truncation.
+    frozen_snapshot: Option<PlaybackTurnStats>,
 }
 
 /// Thread-safe 24kHz mono PCM playback buffer with fade-out/mute envelope support.
@@ -54,6 +83,9 @@ impl PlaybackBuffer {
                 samples: VecDeque::with_capacity(OUTPUT_SAMPLE_RATE_HZ as usize * 8),
                 soft_paused: false,
                 fade: FadeEnvelope::default_output_24k(),
+                turn_synthesized_samples: 0,
+                turn_played_samples: 0,
+                frozen_snapshot: None,
             }),
             is_speaking: AtomicBool::new(false),
             soft_paused: AtomicBool::new(false),
@@ -69,6 +101,9 @@ impl PlaybackBuffer {
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.samples.extend(pcm.iter().copied());
+            g.turn_synthesized_samples = g
+                .turn_synthesized_samples
+                .saturating_add(pcm.len() as u64);
             self.is_speaking.store(true, Ordering::Relaxed);
         }
         self.audio_notify.notify_one();
@@ -104,13 +139,13 @@ impl PlaybackBuffer {
         g.fade.trigger_fade_out(fade_out_ms);
     }
 
-    /// Resumes playback immediately after a brief noise / cough soft-pause.
+    /// Resumes playback with a smooth 15ms fade-in after a brief noise / backchannel soft-pause.
     pub fn resume(&self) {
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.soft_paused = false;
             self.soft_paused.store(false, Ordering::Relaxed);
-            g.fade.reset_normal();
+            g.fade.trigger_fade_in(RESUME_FADE_IN_MS);
             if !g.samples.is_empty() {
                 self.is_speaking.store(true, Ordering::Relaxed);
             }
@@ -118,9 +153,46 @@ impl PlaybackBuffer {
         self.audio_notify.notify_one();
     }
 
+    /// Resets per-turn audio counters and clears any residual samples at the start of a new turn.
+    ///
+    /// Must only be called after the previous turn task has exited and settled its stats.
+    pub fn begin_turn(&self) {
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.samples.clear();
+            g.soft_paused = false;
+            self.soft_paused.store(false, Ordering::Relaxed);
+            g.fade.reset_normal();
+            self.is_speaking.store(false, Ordering::Relaxed);
+            g.turn_synthesized_samples = 0;
+            g.turn_played_samples = 0;
+            g.frozen_snapshot = None;
+            self.clear_epoch.fetch_add(1, Ordering::Release);
+        }
+        self.audio_notify.notify_one();
+    }
+
+    /// Returns the played/synthesized sample statistics for the current turn.
+    ///
+    /// If `clear_and_resume()` froze a snapshot during a hard barge-in, returns
+    /// that frozen snapshot so settlement sees exact pre-clear progress.
+    pub fn turn_stats(&self) -> PlaybackTurnStats {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.frozen_snapshot.unwrap_or(PlaybackTurnStats {
+            played_samples: g.turn_played_samples,
+            synthesized_samples: g.turn_synthesized_samples,
+        })
+    }
+
     pub fn clear_and_resume(&self) {
         {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.frozen_snapshot.is_none() {
+                g.frozen_snapshot = Some(PlaybackTurnStats {
+                    played_samples: g.turn_played_samples,
+                    synthesized_samples: g.turn_synthesized_samples,
+                });
+            }
             g.samples.clear();
             g.soft_paused = false;
             self.soft_paused.store(false, Ordering::Relaxed);
@@ -153,6 +225,7 @@ impl PlaybackBuffer {
             out[first..n].copy_from_slice(&back[..second]);
         }
         g.samples.drain(..n);
+        g.turn_played_samples = g.turn_played_samples.saturating_add(n as u64);
 
         if n < out.len() {
             out[n..].fill(0);
@@ -300,10 +373,13 @@ mod tests {
         assert!(!pb.pop_frame_20ms(&mut frame));
         assert_eq!(pb.pending_samples(), remaining_before);
 
-        // Resume restores normal playback from where it paused.
+        // Resume restores playback with a smooth 15ms (360-sample) fade-in from silence.
         pb.resume();
         assert!(pb.pop_frame_20ms(&mut frame));
-        assert_eq!(frame[0], 10_000);
+        assert!(frame[0] < 1000, "resume should start smoothly from muted, got {}", frame[0]);
+        assert!(frame[0] < frame[180]);
+        assert!(frame[180] < frame[359]);
+        assert_eq!(frame[479], 10_000);
     }
 
     #[test]
@@ -400,11 +476,11 @@ mod tests {
         assert_eq!(pb.pending_samples(), 0);
         assert!(!pb.is_speaking());
 
-        // 2. Sustained 160ms (>= 150ms) speech -> single SoftPause then HardCancel
-        pb.push_pcm24k(&vec![9_000i16; DEFAULT_FRAME_SAMPLES_24K * 10]);
+        // 2. Sustained 220ms (>= default hard_cancel_confirm_ms) speech -> single SoftPause then HardCancel
+        pb.push_pcm24k(&vec![9_000i16; DEFAULT_FRAME_SAMPLES_24K * 14]);
         let mut soft_pauses = 0;
         let mut hard_cancels = 0;
-        for _ in 0..8 {
+        for _ in 0..11 {
             if pb.is_speaking() {
                 ctrl.start_speaking();
             } else if !pb.is_soft_paused() {
@@ -428,6 +504,36 @@ mod tests {
         assert_eq!(pb.pending_samples(), 0);
         assert!(!pb.is_speaking());
         assert!(!pb.is_soft_paused());
+    }
+
+    #[test]
+    fn clear_and_resume_preserves_frozen_turn_stats_until_begin_turn() {
+        let pb = PlaybackBuffer::new();
+        pb.begin_turn();
+        pb.push_pcm24k(&vec![6_000i16; DEFAULT_FRAME_SAMPLES_24K * 10]);
+
+        let mut frame = vec![0i16; DEFAULT_FRAME_SAMPLES_24K];
+        for _ in 0..3 {
+            assert!(pb.pop_frame_20ms(&mut frame));
+        }
+
+        // Simulate uplink HardCancel calling clear_and_resume() BEFORE turn_executor reads stats.
+        pb.clear_and_resume();
+        // A late TTS chunk pushed before cancel propagation must not corrupt the frozen snapshot.
+        pb.push_pcm24k(&vec![1_000i16; DEFAULT_FRAME_SAMPLES_24K]);
+        // A second clear_and_resume() must also keep the original frozen snapshot intact.
+        pb.clear_and_resume();
+
+        let snap = pb.turn_stats();
+        assert_eq!(snap.played_samples, (DEFAULT_FRAME_SAMPLES_24K * 3) as u64);
+        assert_eq!(snap.synthesized_samples, (DEFAULT_FRAME_SAMPLES_24K * 10) as u64);
+        assert_eq!(snap.played_ms(), 60);
+        assert_eq!(snap.synthesized_ms(), 200);
+
+        // Next turn calls begin_turn(), cleanly resetting stats and unfreezing.
+        pb.begin_turn();
+        let fresh = pb.turn_stats();
+        assert_eq!(fresh, PlaybackTurnStats::default());
     }
 
     #[test]

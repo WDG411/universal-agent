@@ -15,7 +15,9 @@ pub(super) struct TtsTaskPipeline {
     pub clause_tx: Option<mpsc::Sender<String>>,
     pub bistream_tx: Option<mpsc::Sender<String>>,
     pub tts_cancel: CancellationToken,
-    pub tts_task: tokio::task::JoinHandle<()>,
+    /// Resolves to `true` when TTS finished synthesizing the entire turn cleanly
+    /// without cancellation or synthesis errors.
+    pub tts_task: tokio::task::JoinHandle<bool>,
 }
 
 pub(super) async fn drain_playback_until_done(
@@ -85,12 +87,14 @@ pub(super) fn spawn_tts_synthesis_task(
                         tts_turn_id, err
                     );
                 }
+                return false;
             }
-            return;
+            return !tts_cancel_task.is_cancelled();
         }
         let Some(mut clause_rx) = clause_rx else {
-            return;
+            return false;
         };
+        let mut ok = true;
         while let Some(clause) = tokio::select! {
             _ = tts_cancel_task.cancelled() => None,
             c = clause_rx.recv() => c,
@@ -117,9 +121,11 @@ pub(super) fn spawn_tts_synthesis_task(
                         tts_turn_id, err
                     );
                 }
+                ok = false;
                 break;
             }
         }
+        ok && !tts_cancel_task.is_cancelled()
     });
 
     TtsTaskPipeline {

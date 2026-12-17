@@ -13,6 +13,8 @@ pub mod rtc;
 pub mod rtc_control;
 pub mod sherpa_ffi;
 pub mod signaling;
+pub mod timeline;
+pub mod truncation;
 pub mod tts_client;
 pub mod turn;
 pub mod turn_detector;

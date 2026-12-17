@@ -22,12 +22,23 @@ use crate::rtc::SignalingBus;
 use crate::signaling::{ClientControlCommand, SignalingPayload};
 use crate::tts_client::normalize_voice_id;
 
+/// Per-utterance ASR & turn-detection telemetry attached to a triggered voice turn.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UtteranceMetrics {
+    pub vad_speech_ms: Option<u32>,
+    pub sensevoice_ms: Option<u32>,
+    pub turn_pred_prob: Option<f32>,
+    pub turn_pred_mode: Option<String>,
+    pub turn_pred_lat_ms: Option<f32>,
+}
+
 /// Trigger dispatched into the serialized turn executor queue.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TurnTrigger {
     UserUtterance {
         text: String,
         from_client_text_turn: bool,
+        metrics: Option<UtteranceMetrics>,
     },
     OpeningLine {
         text: String,
@@ -294,6 +305,7 @@ pub async fn handle_client_control_frame(
                 .send(TurnTrigger::UserUtterance {
                     text: cleaned,
                     from_client_text_turn: true,
+                    metrics: None,
                 })
                 .await;
         }

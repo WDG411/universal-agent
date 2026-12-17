@@ -27,6 +27,22 @@ pub struct ChatTurnRequest {
     pub control_tag_tx: Option<mpsc::UnboundedSender<PstnControlTag>>,
 }
 
+/// Result returned by `GatewayLlmClient::stream_chat_turn` so `turn_executor`
+/// can settle and commit the assistant reply strictly AFTER playout completes
+/// or is interrupted (using actual played audio progress for truncation).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamChatTurnResult {
+    /// True when `/api/chat/voice-prepare` succeeded and persisted the user message,
+    /// meaning the caller owns calling `/api/chat/voice-commit` for the assistant reply.
+    pub prepared_via_voice_prepare: bool,
+    /// Accumulated spoken assistant text received before stream EOF or barge-in cancel.
+    pub full_reply: String,
+    /// Resolved upstream model ID from `voice-prepare` (if available).
+    pub model_id: Option<String>,
+    /// Total tokens reported by upstream SSE usage event (0 if interrupted early).
+    pub total_tokens: u64,
+}
+
 mod sse_parsers;
 pub use sse_parsers::{OpenAiSseParser, SseChatEvent, SseLineParser};
 
@@ -255,7 +271,7 @@ impl GatewayLlmClient {
         clause_tx: Option<&mpsc::Sender<String>>,
         cancel: &CancellationToken,
         mut on_delta: F,
-    ) -> Result<(), String>
+    ) -> Result<StreamChatTurnResult, String>
     where
         F: FnMut(String) -> Fut,
         Fut: std::future::Future<Output = ()>,
@@ -279,7 +295,7 @@ impl GatewayLlmClient {
                 body.insert("kb_ids".to_string(), serde_json::json!(req.kb_ids));
             }
             let prep_resp = tokio::select! {
-                _ = cancel.cancelled() => return Ok(()),
+                _ = cancel.cancelled() => return Ok(StreamChatTurnResult::default()),
                 r = self.http
                     .post(&prepare_url)
                     .timeout(SSE_FRAME_READ_TIMEOUT)
@@ -323,7 +339,7 @@ impl GatewayLlmClient {
         }
 
         let resp = tokio::select! {
-            _ = cancel.cancelled() => return Ok(()),
+            _ = cancel.cancelled() => return Ok(StreamChatTurnResult::default()),
             r = self.http
                 .post(&chat_url)
                 .header("Authorization", format!("Bearer {}", req.user_jwt))
@@ -341,6 +357,7 @@ impl GatewayLlmClient {
         let mut parser = SseLineParser::new();
         let mut splitter = clause_tx.map(|_| ClauseSplitter::new());
         let mut tag_filter = ControlTagStreamFilter::new();
+        let mut full_reply = String::new();
 
         loop {
             let next_chunk = tokio::select! {
@@ -359,6 +376,7 @@ impl GatewayLlmClient {
                         let filtered = tag_filter.push(&raw_delta);
                         emit_control_tags(req.control_tag_tx.as_ref(), filtered.tags);
                         if !filtered.spoken_text.is_empty() {
+                            full_reply.push_str(&filtered.spoken_text);
                             on_delta(filtered.spoken_text.clone()).await;
                             push_spoken_to_clauses(clause_tx, splitter.as_mut(), &filtered.spoken_text).await;
                         }
@@ -371,6 +389,7 @@ impl GatewayLlmClient {
         if !cancel.is_cancelled() {
             let tail_bracket = tag_filter.finish();
             if !tail_bracket.is_empty() {
+                full_reply.push_str(&tail_bracket);
                 on_delta(tail_bracket.clone()).await;
                 if let Some(ref mut sp) = splitter {
                     sp.push_delta(&tail_bracket);
@@ -378,7 +397,12 @@ impl GatewayLlmClient {
             }
             flush_clause_tail(clause_tx, splitter.as_mut()).await;
         }
-        Ok(())
+        Ok(StreamChatTurnResult {
+            prepared_via_voice_prepare: false,
+            full_reply,
+            model_id: None,
+            total_tokens: 0,
+        })
     }
 
     async fn stream_direct_upstream<F, Fut>(
@@ -388,11 +412,12 @@ impl GatewayLlmClient {
         clause_tx: Option<&mpsc::Sender<String>>,
         cancel: &CancellationToken,
         mut on_delta: F,
-    ) -> Result<(), String>
+    ) -> Result<StreamChatTurnResult, String>
     where
         F: FnMut(String) -> Fut,
         Fut: std::future::Future<Output = ()>,
     {
+        let model_id = (!prepared.model_id.trim().is_empty()).then_some(prepared.model_id);
         let mut up_req = self
             .http
             .post(&prepared.url)
@@ -404,7 +429,14 @@ impl GatewayLlmClient {
         }
 
         let resp = tokio::select! {
-            _ = cancel.cancelled() => return Ok(()),
+            _ = cancel.cancelled() => {
+                return Ok(StreamChatTurnResult {
+                    prepared_via_voice_prepare: true,
+                    full_reply: String::new(),
+                    model_id,
+                    total_tokens: 0,
+                });
+            }
             r = up_req.send() => r.map_err(|e| format!("direct upstream LLM request failed: {}", e))?,
         };
         if !resp.status().is_success() {
@@ -458,27 +490,12 @@ impl GatewayLlmClient {
             flush_clause_tail(clause_tx, splitter.as_mut()).await;
         }
 
-        // Only persist the assistant turn if it was NOT cancelled by barge-in or disconnect.
-        if !cancel.is_cancelled() && !full_reply.trim().is_empty() {
-            let client = self.clone();
-            let thread_id = req.thread_id;
-            let user_jwt = req.user_jwt;
-            let model_id = prepared.model_id;
-            let total_tokens = parser.total_tokens;
-            tokio::spawn(async move {
-                client
-                    .commit_voice_turn(
-                        &thread_id,
-                        &user_jwt,
-                        None,
-                        &full_reply,
-                        Some(&model_id),
-                        total_tokens,
-                    )
-                    .await;
-            });
-        }
-        Ok(())
+        Ok(StreamChatTurnResult {
+            prepared_via_voice_prepare: true,
+            full_reply,
+            model_id,
+            total_tokens: parser.total_tokens,
+        })
     }
 }
 

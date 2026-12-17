@@ -133,6 +133,7 @@ pub(crate) async fn run_room_session(
     let (turn_tx, turn_rx) = mpsc::channel::<TurnTrigger>(16);
 
     let turn_task = spawn_turn_executor(TurnExecutorDeps {
+        room_name: room_name.clone(),
         engine: engine.clone(),
         signaling: signaling.clone(),
         playback: playback.clone(),

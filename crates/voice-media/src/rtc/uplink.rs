@@ -19,9 +19,13 @@ use crate::llm_client::GatewayLlmClient;
 use crate::playback::PlaybackBuffer;
 use crate::rtc::room_session::touch_activity;
 use crate::rtc::SignalingBus;
-use crate::rtc_control::{MutableSessionState, TurnTrigger};
+use crate::rtc_control::{MutableSessionState, TurnTrigger, UtteranceMetrics};
 use crate::signaling::SignalingPayload;
-use crate::turn::{BargeInAction, BargeInController, TurnConfig};
+use crate::timeline::{emit_timeline_jsonl, now_unix_ms, BargeInTimelineRecord};
+use crate::turn::{
+    is_backchannel_text, should_swallow_backchannel_final, BargeInAction, BargeInController,
+    TurnConfig,
+};
 use crate::turn_detector::{DualTurnDetectorClient, TurnPrediction, MAX_TURN_AUDIO_SAMPLES_16K};
 
 enum AsrWorkerCmd {
@@ -47,9 +51,9 @@ enum AsrWorkerEvent {
         turn_active: bool,
         rms: f32,
         frame_ms: u32,
-        asr_token_confirmed: bool,
+        partial: Option<String>,
         last_turn_prob: f32,
-        final_utterance: Option<FinalUtterance>,
+        final_utterance: Option<(FinalUtterance, UtteranceMetrics)>,
         client_asr: bool,
     },
     RequestTurnPredict {
@@ -60,8 +64,97 @@ enum AsrWorkerEvent {
     },
     FinalUtterance {
         utt: FinalUtterance,
+        metrics: UtteranceMetrics,
         client_asr: bool,
     },
+}
+
+/// Tracks telemetry for a single active `SoftPause` episode to measure
+/// `soft_pause_to_first_partial_ms` and classify barge-in outcomes in JSONL logs.
+#[derive(Debug, Default)]
+struct BargeInEpisode {
+    started_at: Option<Instant>,
+    turn_id: String,
+    first_partial_ms: Option<u32>,
+    last_partial: String,
+    saw_backchannel: bool,
+}
+
+impl BargeInEpisode {
+    fn start(&mut self, turn_id: String, partial: Option<&str>) {
+        self.started_at = Some(Instant::now());
+        self.turn_id = turn_id;
+        self.first_partial_ms = None;
+        self.last_partial.clear();
+        self.saw_backchannel = false;
+        self.observe_partial(partial);
+    }
+
+    fn observe_partial(&mut self, partial: Option<&str>) {
+        let Some(started) = self.started_at else {
+            return;
+        };
+        let Some(p) = partial.map(str::trim).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        if self.first_partial_ms.is_none() {
+            self.first_partial_ms = Some(started.elapsed().as_millis() as u32);
+        }
+        self.last_partial.clear();
+        self.last_partial.push_str(p);
+        if is_backchannel_text(p) {
+            self.saw_backchannel = true;
+        }
+    }
+
+    fn finish_and_emit(
+        &mut self,
+        room_name: &str,
+        fallback_turn_id: &str,
+        is_pstn: bool,
+        barge_in_outcome: &'static str,
+        final_text: Option<String>,
+    ) {
+        let duration_ms = self
+            .started_at
+            .take()
+            .map(|s| s.elapsed().as_millis() as u32)
+            .unwrap_or(0);
+        let turn_id = if self.turn_id.is_empty() {
+            fallback_turn_id.to_string()
+        } else {
+            std::mem::take(&mut self.turn_id)
+        };
+        let partial = std::mem::take(&mut self.last_partial);
+        let first_partial_ms = self.first_partial_ms.take();
+        self.saw_backchannel = false;
+
+        emit_timeline_jsonl(&BargeInTimelineRecord {
+            ts_ms: now_unix_ms(),
+            kind: "barge_in",
+            room: room_name.to_string(),
+            turn_id,
+            is_pstn,
+            barge_in_outcome,
+            soft_pause_to_first_partial_ms: first_partial_ms,
+            soft_pause_duration_ms: duration_ms,
+            partial,
+            final_text,
+        });
+    }
+}
+
+fn build_utterance_metrics(
+    utt: &FinalUtterance,
+    last_pred: Option<&(f32, String, f32)>,
+) -> UtteranceMetrics {
+    UtteranceMetrics {
+        vad_speech_ms: Some(utt.speech_ms),
+        sensevoice_ms: utt.sensevoice_ms,
+        turn_pred_prob: last_pred.map(|p| p.0),
+        turn_pred_mode: last_pred.map(|p| p.1.clone()),
+        turn_pred_lat_ms: last_pred.map(|p| p.2),
+    }
 }
 
 fn spawn_asr_worker_thread(
@@ -91,6 +184,7 @@ fn spawn_asr_worker_thread(
         let mut turn_gen: u64 = 1;
         let mut turn_check_fired = false;
         let mut last_turn_prob: f32 = 0.0;
+        let mut last_turn_pred: Option<(f32, String, f32)> = None;
 
         while let Some(cmd) = cmd_rx.blocking_recv() {
             match cmd {
@@ -102,15 +196,29 @@ fn spawn_asr_worker_thread(
                     let rms = compute_rms(&pcm);
                     let pipe_res = pipeline.push_frame(&pcm, frame_ms);
                     let speaking = pipe_res.is_speech;
-                    let asr_token_confirmed = pipe_res
-                        .partial
-                        .as_deref()
-                        .is_some_and(|t| !t.trim().is_empty());
+                    // Keep the latest streaming partial visible across frames while in_speech
+                    // so BargeInController maintains backchannel state even on silent-delta frames.
+                    let partial = if pipeline.in_speech() {
+                        let cur = pipeline.current_partial().trim();
+                        if !cur.is_empty() {
+                            Some(cur.to_string())
+                        } else {
+                            pipe_res
+                                .partial
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                        }
+                    } else {
+                        None
+                    };
 
                     if speaking {
                         turn_gen = turn_gen.wrapping_add(1);
                         turn_check_fired = false;
                         last_turn_prob = 0.0;
+                        last_turn_pred = None;
                         pipeline.set_silence_ceiling_ms(520);
                     } else if pipe_res.final_utterance.is_some() {
                         turn_gen = turn_gen.wrapping_add(1);
@@ -124,16 +232,22 @@ fn spawn_asr_worker_thread(
                         && !turn_check_fired
                     {
                         turn_check_fired = true;
-                        let partial = pipeline.current_partial().to_string();
+                        let partial_for_pred = pipeline.current_partial().to_string();
                         let pcm_16k = pipeline.recent_pcm_16k(MAX_TURN_AUDIO_SAMPLES_16K).to_vec();
                         let silence_ms = pipeline.silence_ms();
                         let _ = evt_tx.blocking_send(AsrWorkerEvent::RequestTurnPredict {
                             turn_gen,
-                            partial,
+                            partial: partial_for_pred,
                             pcm_16k,
                             silence_ms,
                         });
                     }
+
+                    let final_with_metrics = pipe_res.final_utterance.map(|utt| {
+                        let m = build_utterance_metrics(&utt, last_turn_pred.as_ref());
+                        last_turn_pred = None;
+                        (utt, m)
+                    });
 
                     let turn_active = pipeline.is_turn_active();
                     if evt_tx
@@ -142,9 +256,9 @@ fn spawn_asr_worker_thread(
                             turn_active,
                             rms,
                             frame_ms,
-                            asr_token_confirmed,
+                            partial,
                             last_turn_prob,
-                            final_utterance: pipe_res.final_utterance,
+                            final_utterance: final_with_metrics,
                             client_asr,
                         })
                         .is_err()
@@ -158,8 +272,14 @@ fn spawn_asr_worker_thread(
                     pipeline.set_silence_ceiling_ms(520);
                     if let Some(utt) = pipeline.flush() {
                         last_turn_prob = 1.0;
+                        let metrics = build_utterance_metrics(&utt, last_turn_pred.as_ref());
+                        last_turn_pred = None;
                         if evt_tx
-                            .blocking_send(AsrWorkerEvent::FinalUtterance { utt, client_asr })
+                            .blocking_send(AsrWorkerEvent::FinalUtterance {
+                                utt,
+                                metrics,
+                                client_asr,
+                            })
                             .is_err()
                         {
                             break;
@@ -177,6 +297,7 @@ fn spawn_asr_worker_thread(
                         continue;
                     }
                     last_turn_prob = pred.probability;
+                    last_turn_pred = Some((pred.probability, pred.mode.clone(), pred.latency_ms));
                     if pred.complete {
                         eprintln!(
                             "[voice-media] room={} dual-turn EARLY COMMIT prob={:.2} (audio={:?} text={:?} mode={} lat={:.1}ms silence={}ms) partial={:?}",
@@ -187,9 +308,12 @@ fn spawn_asr_worker_thread(
                         turn_check_fired = false;
                         pipeline.set_silence_ceiling_ms(520);
                         if let Some(utt) = utt {
+                            let metrics = build_utterance_metrics(&utt, last_turn_pred.as_ref());
+                            last_turn_pred = None;
                             if evt_tx
                                 .blocking_send(AsrWorkerEvent::FinalUtterance {
                                     utt,
+                                    metrics,
                                     client_asr: false,
                                 })
                                 .is_err()
@@ -250,6 +374,7 @@ pub(crate) fn spawn_uplink_audio_pipeline(
         );
 
         let mut barge_in = BargeInController::new(TurnConfig::default());
+        let mut barge_episode = BargeInEpisode::default();
         let mut last_vad_emit = Instant::now();
         let mut prev_turn_active = false;
         let mut active_asr_turn_seq: u64 = 1;
@@ -300,13 +425,20 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                     .await;
                             });
                         }
-                        AsrWorkerEvent::FinalUtterance { utt, client_asr } => {
+                        AsrWorkerEvent::FinalUtterance {
+                            utt,
+                            metrics,
+                            client_asr,
+                        } => {
                             touch_activity(&last_activity);
                             if !client_asr {
                                 emit_final_utterance(
                                     &room_name,
+                                    is_pstn_session,
                                     &signaling,
                                     &playback,
+                                    &mut barge_in,
+                                    &mut barge_episode,
                                     &session_state,
                                     &active_turn_cancel,
                                     &llm_client,
@@ -314,6 +446,7 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                     &turn_tx,
                                     &mut active_asr_turn_seq,
                                     utt,
+                                    metrics,
                                 )
                                 .await;
                             }
@@ -323,7 +456,7 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                             turn_active,
                             rms,
                             frame_ms,
-                            asr_token_confirmed,
+                            partial,
                             last_turn_prob,
                             final_utterance,
                             client_asr,
@@ -362,7 +495,15 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                             } else if !playback.is_soft_paused() {
                                 barge_in.finish_speaking();
                             }
-                            match barge_in.on_frame(frame_ms, speaking, asr_token_confirmed) {
+
+                            barge_episode.observe_partial(partial.as_deref());
+                            let asr_token_confirmed = partial.is_some();
+
+                            match barge_in.on_frame_with_partial(
+                                frame_ms,
+                                speaking,
+                                partial.as_deref(),
+                            ) {
                                 BargeInAction::SoftPause { fade_out_ms } => {
                                     playback.soft_pause(fade_out_ms);
                                     let tid = active_turn_cancel
@@ -370,9 +511,10 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                         .ok()
                                         .and_then(|g| g.as_ref().map(|(id, _)| id.clone()))
                                         .unwrap_or_default();
+                                    barge_episode.start(tid.clone(), partial.as_deref());
                                     eprintln!(
-                                        "[voice-media][barge-in] room={} turn={} action=soft_pause rms={:.3} asr_token={}",
-                                        room_name, tid, rms, asr_token_confirmed
+                                        "[voice-media][barge-in] room={} turn={} action=soft_pause rms={:.3} partial={:?}",
+                                        room_name, tid, rms, partial
                                     );
                                     signaling
                                         .publish(SignalingPayload::SoftPause {
@@ -394,9 +536,24 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                             String::new()
                                         }
                                     };
+                                    let outcome = if partial
+                                        .as_deref()
+                                        .is_some_and(|p| !is_backchannel_text(p))
+                                    {
+                                        "hard_cancel_real_speech"
+                                    } else {
+                                        "hard_cancel_timeout"
+                                    };
+                                    barge_episode.finish_and_emit(
+                                        &room_name,
+                                        &tid,
+                                        is_pstn_session,
+                                        outcome,
+                                        None,
+                                    );
                                     eprintln!(
-                                        "[voice-media][barge-in] room={} turn={} action=hard_cancel rms={:.3} asr_token={}",
-                                        room_name, tid, rms, asr_token_confirmed
+                                        "[voice-media][barge-in] room={} turn={} action=hard_cancel outcome={} rms={:.3} asr_token={} partial={:?}",
+                                        room_name, tid, outcome, rms, asr_token_confirmed, partial
                                     );
                                     signaling
                                         .publish(SignalingPayload::HardCancel {
@@ -412,9 +569,21 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                         .ok()
                                         .and_then(|g| g.as_ref().map(|(id, _)| id.clone()))
                                         .unwrap_or_default();
+                                    let outcome = if barge_episode.saw_backchannel {
+                                        "backchannel_resumed"
+                                    } else {
+                                        "noise_resumed"
+                                    };
+                                    barge_episode.finish_and_emit(
+                                        &room_name,
+                                        &tid,
+                                        is_pstn_session,
+                                        outcome,
+                                        None,
+                                    );
                                     eprintln!(
-                                        "[voice-media][barge-in] room={} turn={} action=resume_playback rms={:.3}",
-                                        room_name, tid, rms
+                                        "[voice-media][barge-in] room={} turn={} action=resume_playback outcome={} rms={:.3}",
+                                        room_name, tid, outcome, rms
                                     );
                                     signaling
                                         .publish(SignalingPayload::ResumePlayback { turn_id: tid })
@@ -424,11 +593,14 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                             }
 
                             if !client_asr {
-                                if let Some(utt) = final_utterance {
+                                if let Some((utt, metrics)) = final_utterance {
                                     emit_final_utterance(
                                         &room_name,
+                                        is_pstn_session,
                                         &signaling,
                                         &playback,
+                                        &mut barge_in,
+                                        &mut barge_episode,
                                         &session_state,
                                         &active_turn_cancel,
                                         &llm_client,
@@ -436,6 +608,7 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                         &turn_tx,
                                         &mut active_asr_turn_seq,
                                         utt,
+                                        metrics,
                                     )
                                     .await;
                                 }
@@ -500,8 +673,11 @@ pub(crate) fn spawn_uplink_audio_pipeline(
 #[allow(clippy::too_many_arguments)]
 async fn emit_final_utterance(
     room_name: &str,
+    is_pstn_session: bool,
     signaling: &SignalingBus,
     playback: &Arc<PlaybackBuffer>,
+    barge_in: &mut BargeInController,
+    barge_episode: &mut BargeInEpisode,
     session_state: &Arc<Mutex<MutableSessionState>>,
     active_turn_cancel: &Arc<Mutex<Option<(String, CancellationToken)>>>,
     llm_client: &GatewayLlmClient,
@@ -509,7 +685,41 @@ async fn emit_final_utterance(
     turn_tx: &mpsc::Sender<TurnTrigger>,
     active_asr_turn_seq: &mut u64,
     utt: FinalUtterance,
+    metrics: UtteranceMetrics,
 ) {
+    // Dual-end backchannel guard: ONLY swallow pure backchannels (e.g. "好的/明白/嗯嗯")
+    // while the assistant is actively speaking or soft-paused, preventing serialized
+    // turn_executor from killing the ongoing reply. Idle-state answers (incl. PSTN) pass through.
+    let playback_active = playback.is_speaking() || playback.is_soft_paused();
+    if should_swallow_backchannel_final(&utt.text, playback_active) {
+        let tid = active_turn_cancel
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|(id, _)| id.clone()))
+            .unwrap_or_default();
+        if playback.is_soft_paused() {
+            barge_in.force_resume();
+            playback.resume();
+            signaling
+                .publish(SignalingPayload::ResumePlayback {
+                    turn_id: tid.clone(),
+                })
+                .await;
+        }
+        eprintln!(
+            "[voice-media][barge-in] room={} turn={} swallowed backchannel final={:?} (playback_active=true)",
+            room_name, tid, utt.text
+        );
+        barge_episode.finish_and_emit(
+            room_name,
+            &tid,
+            is_pstn_session,
+            "backchannel_final_swallowed",
+            Some(utt.text),
+        );
+        return;
+    }
+
     let (takeover, thread_id) = {
         let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
         if st.is_pstn_audio_gated() {
@@ -518,7 +728,6 @@ async fn emit_final_utterance(
         st.asr_utterance_count = st.asr_utterance_count.saturating_add(1);
         (st.human_takeover, st.thread_id.clone())
     };
-    let _ = (playback, active_turn_cancel);
     let tid = format!("asr-{}", *active_asr_turn_seq);
     *active_asr_turn_seq += 1;
     eprintln!(
@@ -545,6 +754,7 @@ async fn emit_final_utterance(
             .send(TurnTrigger::UserUtterance {
                 text: utt.text,
                 from_client_text_turn: false,
+                metrics: Some(metrics),
             })
             .await;
     }
