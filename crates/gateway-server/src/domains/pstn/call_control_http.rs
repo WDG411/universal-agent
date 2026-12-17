@@ -267,19 +267,33 @@ impl GatewayApp {
             local_wav_path: wav_path.to_string(),
             duration_ms,
         };
-        if let Some(ref outbox) = self.outbox {
-            if let Ok(json_str) = serde_json::to_string(&payload) {
-                let _ = outbox
-                    .enqueue_event(
-                        &payload.event_key,
-                        crate::infra::rabbitmq_worker::QUEUE_PSTN_RECORDING,
-                        &json_str,
-                    )
-                    .await;
-                return;
+        if self.config.rabbitmq_url.is_some() {
+            if let Some(ref outbox) = self.outbox {
+                match serde_json::to_string(&payload) {
+                    Ok(json_str) => match outbox
+                        .enqueue_event(
+                            &payload.event_key,
+                            crate::infra::rabbitmq_worker::QUEUE_PSTN_RECORDING,
+                            &json_str,
+                        )
+                        .await
+                    {
+                        Ok(_) => return,
+                        Err(err) => {
+                            eprintln!(
+                                "[pstn-recording] outbox enqueue failed for call_id={call_id}: {err}; falling back to direct archive"
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        eprintln!(
+                            "[pstn-recording] payload serialize failed for call_id={call_id}: {err}; falling back to direct archive"
+                        );
+                    }
+                }
             }
         }
-        // Fallback when RabbitMQ outbox is disabled: archive directly in a detached background task.
+        // Fallback when RabbitMQ is disabled or outbox enqueue fails: archive directly in background.
         if let (Some(pg), Some(outbox)) = (self.pg.clone(), self.outbox.clone()) {
             let deps = crate::infra::rabbitmq_worker::WorkerDeps {
                 config: self.config.clone(),
@@ -291,8 +305,11 @@ impl GatewayApp {
                 milvus: self.milvus_v2.clone(),
             };
             tokio::spawn(async move {
-                let _ = crate::infra::rabbitmq_worker::process_pstn_recording_job(&deps, &payload)
-                    .await;
+                if let Err(err) =
+                    crate::infra::rabbitmq_worker::process_pstn_recording_job(&deps, &payload).await
+                {
+                    eprintln!("[pstn-recording] direct fallback archive failed: {err}");
+                }
             });
         }
     }

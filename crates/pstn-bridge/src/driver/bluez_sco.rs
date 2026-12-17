@@ -431,7 +431,9 @@ pub fn spawn_sco_call_pump(
                     }
                 }
 
-                let fd = conn_fd.unwrap();
+                let Some(fd) = conn_fd else {
+                    continue;
+                };
                 let mut pfd = libc::pollfd {
                     fd,
                     events: libc::POLLIN,

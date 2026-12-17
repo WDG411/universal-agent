@@ -152,8 +152,10 @@ impl GreetingCache {
         let cache = self.clone();
         tokio::spawn(async move {
             // Wait briefly for cosyvoice-tts to finish warmup on cold boot.
-            for attempt in 1..=6 {
+            const MAX_ATTEMPTS: u32 = 6;
+            for attempt in 1..=MAX_ATTEMPTS {
                 let mut total_cached = 0usize;
+                let mut tts_unreachable = false;
                 for &speaker in PREWARM_VOICES {
                     let already = cache
                         .entries
@@ -185,10 +187,13 @@ impl GreetingCache {
                                 }
                             }
                             Err(err) => {
-                                eprintln!(
-                                    "[voice-media] greeting prewarm attempt={} spk={} failed: {}",
-                                    attempt, speaker, err
-                                );
+                                if attempt == 1 || attempt == MAX_ATTEMPTS {
+                                    eprintln!(
+                                        "[voice-media] greeting prewarm attempt={}/{} spk={} skipped: {}",
+                                        attempt, MAX_ATTEMPTS, speaker, err
+                                    );
+                                }
+                                tts_unreachable = true;
                                 break;
                             }
                         }
@@ -199,6 +204,9 @@ impl GreetingCache {
                             guard.insert(speaker.to_string(), list);
                         }
                     }
+                    if tts_unreachable {
+                        break;
+                    }
                 }
                 if total_cached >= PREWARM_VOICES.len() * GREETING_REPLIES.len() {
                     eprintln!(
@@ -208,7 +216,9 @@ impl GreetingCache {
                     );
                     return;
                 }
-                tokio::time::sleep(Duration::from_secs(10)).await;
+                if attempt < MAX_ATTEMPTS {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                }
             }
         });
     }
