@@ -282,8 +282,6 @@ class PstnCallCoordinator(
                     openingLineOverride = openingLineOverride,
                     extraContextOverride = extraContextOverride,
                 )
-                val useRemoteControl = _state.value.remoteControlMode || started.driver != "bluez_hfp"
-                val initialMonitorAudio = _state.value.monitorAudioEnabled || useRemoteControl
                 reducerState = PstnReducerState(
                     ui = _state.value.copy(
                         isStartingCall = false,
@@ -303,8 +301,7 @@ class PstnCallCoordinator(
                         callPhase = "dialing",
                         endReason = "",
                         humanTakeover = false,
-                        monitorAudioEnabled = initialMonitorAudio,
-                        remoteControlMode = useRemoteControl,
+                        monitorAudioEnabled = true,
                         isSendingWhisper = false,
                         isTranscribingWhisper = false,
                         elapsedSeconds = 0,
@@ -318,8 +315,7 @@ class PstnCallCoordinator(
                     livekitUrl = started.livekitUrl,
                     token = started.token,
                     driverKind = started.driver,
-                    initialListenAudio = initialMonitorAudio,
-                    remoteControlMode = useRemoteControl,
+                    initialListenAudio = true,
                     onEvent = { ev ->
                         scope.launch { handleObserverEvent(ev) }
                     },
@@ -345,41 +341,22 @@ class PstnCallCoordinator(
         updateUi { it.copy(monitorAudioEnabled = nextEnabled) }
     }
 
-    fun toggleRemoteControlMode() {
-        val snap = _state.value
-        if (snap.activeCallId == null || PstnCallStateReducer.isTerminalPhase(snap.callPhase)) return
-        if (snap.humanTakeover) {
-            updateUi { it.copy(error = "接管通话中暂不支持切换模式，请先交回 AI") }
-            return
-        }
-        val nextRemote = !snap.remoteControlMode
-        val nextMonitorAudio = if (nextRemote) true else snap.monitorAudioEnabled
-        observerTransport.setRemoteControlMode(nextRemote)
-        observerTransport.setMonitorAudioEnabled(nextMonitorAudio)
-        updateUi {
-            it.copy(
-                remoteControlMode = nextRemote,
-                monitorAudioEnabled = nextMonitorAudio,
-                error = null,
-            )
-        }
-    }
-
     fun toggleHumanTakeover() {
         val snap = _state.value
         val callId = snap.activeCallId ?: return
         if (PstnCallStateReducer.isTerminalPhase(snap.callPhase)) return
         val nextActive = !snap.humanTakeover
-        val releaseSco = !snap.remoteControlMode && snap.driverKind == "bluez_hfp"
         scope.launch {
             try {
-                repository.setTakeover(callId, nextActive, releaseSco = releaseSco)
-                observerTransport.sendTakeover(nextActive, releaseSco = releaseSco)
+                // 固定保持后端电话通道不断连（release_sco = false），由当前手机 App 麦克风直连房间实时对讲，
+                // 屏蔽底层蓝牙中继与未来 USB 4G VoLTE 模组差异。
+                repository.setTakeover(callId, nextActive, releaseSco = false)
+                observerTransport.sendTakeover(nextActive, releaseSco = false)
                 updateUi {
                     it.copy(
                         humanTakeover = nextActive,
                         callPhase = if (nextActive) "human_takeover" else "active",
-                        monitorAudioEnabled = if (nextActive && !releaseSco) true else it.monitorAudioEnabled,
+                        monitorAudioEnabled = if (nextActive) true else it.monitorAudioEnabled,
                         error = null,
                     )
                 }

@@ -44,14 +44,14 @@ class PstnCallSignalingParserTest {
         assertEquals("同意改七点", encoded["text"]?.jsonPrimitive?.contentOrNull)
         assertEquals(true, encoded["speak_now"]?.jsonPrimitive?.booleanOrNull)
 
-        val takeoverSamePhone = PstnCallSignalingParser.encodeTakeover(active = true)
-        assertEquals("human_takeover", takeoverSamePhone["type"]?.jsonPrimitive?.contentOrNull)
-        assertEquals(true, takeoverSamePhone["active"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals(true, takeoverSamePhone["release_sco"]?.jsonPrimitive?.booleanOrNull)
+        val takeoverDefault = PstnCallSignalingParser.encodeTakeover(active = true)
+        assertEquals("human_takeover", takeoverDefault["type"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(true, takeoverDefault["active"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(false, takeoverDefault["release_sco"]?.jsonPrimitive?.booleanOrNull)
 
-        val takeoverRemote = PstnCallSignalingParser.encodeTakeover(active = true, releaseSco = false)
-        assertEquals(true, takeoverRemote["active"]?.jsonPrimitive?.booleanOrNull)
-        assertEquals(false, takeoverRemote["release_sco"]?.jsonPrimitive?.booleanOrNull)
+        val takeoverReleaseSco = PstnCallSignalingParser.encodeTakeover(active = true, releaseSco = true)
+        assertEquals(true, takeoverReleaseSco["active"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, takeoverReleaseSco["release_sco"]?.jsonPrimitive?.booleanOrNull)
     }
 
     @Test

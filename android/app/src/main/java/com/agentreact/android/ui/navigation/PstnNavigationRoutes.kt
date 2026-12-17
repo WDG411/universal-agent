@@ -86,8 +86,6 @@ internal fun PstnMonitorOverlayRoute(
         voiceLabel = activeVoiceLabel,
         onToggleTakeover = viewModel.pstnCoordinator::toggleHumanTakeover,
         onToggleMonitorAudio = viewModel.pstnCoordinator::toggleMonitorAudio,
-        onToggleRemoteControlMode = viewModel.pstnCoordinator::toggleRemoteControlMode,
-        onSendDtmf = viewModel.pstnCoordinator::sendDtmfDigit,
         onSendWhisper = viewModel.pstnCoordinator::sendWhisperHint,
         onTranscribeWhisper = viewModel.pstnCoordinator::transcribeWhisperPcm16k,
         onHangUp = viewModel.pstnCoordinator::hangUpCall,

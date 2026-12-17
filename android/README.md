@@ -51,7 +51,7 @@ com.agentreact.android
 │   ├── PstnBridgeStatusController.kt  # PSTN 硬件通道状态与 60s 蓝牙配对倒计时控制器
 │   ├── PstnCallStateReducer.kt        # 纯函数 PSTN 通话状态归约器（含终态防串帧保护与结束原因中文化）
 │   ├── PstnCallSignalingParser.kt     # PSTN DataChannel 控制帧、状态事件与 PstnSetupDraft 模型
-│   └── PstnLiveKitObserver.kt         # 基于 NoAudioHandler 的监看/旁听/备用机免断连远程接管房间传输层
+│   └── PstnLiveKitObserver.kt         # 实时旁听与 App 内直接人工接管（默认旁听、屏蔽底层电话通道）房间传输层
 └── ui/
     ├── auth/                          # LoginScreen（含注册入口与邮箱验证码流程）
     ├── navigation/                    # AppShell（顶层挂载 AppMessageHost 与 PstnCallReplaySheet）、AppShellRoutes、AppShellViewModel、SessionCoordinator、DrawerContent、PstnNavigationRoutes
@@ -60,7 +60,7 @@ com.agentreact.android
     ├── models/                        # ModelsViewModel（ModelsDialogState）、ModelsScreen
     ├── console/                       # ConsoleViewModel（ConsoleDialogState）、ConsoleScreen + tabs/ 8 个独立 Tab 文件（含 TtsTab）
     ├── settings/                      # SettingsScreen（8 子页含 SettingsProfileSubPage [个人信息/改名/改密]、SettingsPstnSubPage、SettingsPstnDialogs [基于 FlFormSheet]、SettingsVoiceSubPage）、VoicePreviewController
-    ├── voice/                         # VoiceCallScreen、PstnCallSetupSheet、PstnGatewayStatusCard、PstnContactsPickerCard、PstnCallMonitorOverlay、PstnWhisperInputBar（文字+按住说话耳语）、PstnRecordingMiniPlayer、PstnCallReplaySheet、PstnAssetsCards、PstnPersonaEditorCard
+    ├── voice/                         # VoiceCallScreen、PstnCallSetupSheet、PstnGatewayStatusCard、PstnContactsPickerCard、PstnCallMonitorOverlay + PstnCallMonitorComponents（现代通话页、默认旁听、无拨号盘）、PstnWhisperInputBar（悬浮胶囊耳语+按住说话）、PstnRecordingMiniPlayer、PstnCallReplaySheet、PstnAssetsCards、PstnPersonaEditorCard
     └── theme/                         # Theme、FlClashComponents、FlDialogs（FlFormSheet/FlConfirmDialog/FlTagPill）、FlDataTable、FeedbackComponents（AppMessageHost/AppFeedbackController/LocalAppFeedback）
 ```
 

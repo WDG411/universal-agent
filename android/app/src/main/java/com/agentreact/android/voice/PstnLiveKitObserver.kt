@@ -30,11 +30,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * 三方代打电话 LiveKit 监看与接管传输层（兼顾同机防 SCO 抢占与备用机远程接管）：
- * - 使用 [NoAudioHandler]，严禁强制切换 `AudioManager.MODE_IN_COMMUNICATION` 或启动 `AudioSwitch`；
- * - 同机蓝牙模式（`bluez_hfp` 且未开启远程控制）：默认静音且关闭本地麦克风，接管时由 G15 释放 SCO 交还系统通话；
- * - 实时旁听开关（`setMonitorAudioEnabled`）：随时一键开启/静音远端双方原声；
- * - 备用机远程控制模式（`remoteControlMode = true`）：默认开启旁听，接管时发送 `release_sco = false` 保持备用机蓝牙不断连，直接开启主力机 LiveKit 麦克风经房间混入通话下行。
+ * 三方代打电话 LiveKit 实时旁听与 App 内人工接管传输层（屏蔽底层电话通道细节，兼容蓝牙中继与后续 USB 4G VoLTE 模组）：
+ * - 默认开启实时旁听（`monitorAudioEnabled = true`），可随时一键静音或恢复远端双方原声；
+ * - 点击「我来接管」时统一保持服务端电话通道不断连（`release_sco = false`），直接开启当前手机 LiveKit 麦克风实时对讲；
+ * - 交回 AI 时自动关闭麦克风，零重连、无缝衔接。
  */
 class PstnLiveKitObserver(
     private val appContext: Context,
@@ -51,19 +50,13 @@ class PstnLiveKitObserver(
     private val lifecycleLock = Any()
 
     @Volatile
-    private var currentDriverKind: String = "bluez_hfp"
-
-    @Volatile
-    private var monitorAudioEnabled: Boolean = false
-
-    @Volatile
-    private var remoteControlEnabled: Boolean = false
+    private var monitorAudioEnabled: Boolean = true
 
     @Volatile
     private var takeoverActive: Boolean = false
 
     @Volatile
-    private var remoteVolume: Double = 0.0
+    private var remoteVolume: Double = 1.0
 
     @Volatile
     private var callback: ((PstnObserverEvent) -> Unit)? = null
@@ -78,14 +71,11 @@ class PstnLiveKitObserver(
         token: String,
         driverKind: String,
         initialListenAudio: Boolean,
-        remoteControlMode: Boolean,
         onEvent: (PstnObserverEvent) -> Unit,
     ) {
         closeInternal()
         closedByUser.set(false)
-        currentDriverKind = driverKind
-        remoteControlEnabled = remoteControlMode || driverKind != "bluez_hfp"
-        monitorAudioEnabled = initialListenAudio || remoteControlEnabled
+        monitorAudioEnabled = initialListenAudio
         takeoverActive = false
         remoteVolume = if (monitorAudioEnabled) 1.0 else 0.0
         callback = onEvent
@@ -165,7 +155,7 @@ class PstnLiveKitObserver(
 
     override fun sendTakeover(active: Boolean, releaseSco: Boolean) {
         publishJson(PstnCallSignalingParser.encodeTakeover(active, releaseSco))
-        setTakeoverAudioActive(active, keepScoAttached = !releaseSco)
+        setTakeoverAudioActive(active)
     }
 
     override fun sendDtmf(digits: String) {
@@ -182,44 +172,17 @@ class PstnLiveKitObserver(
 
     override fun setMonitorAudioEnabled(enabled: Boolean) {
         monitorAudioEnabled = enabled
-        val effectiveVol = if (enabled || (takeoverActive && shouldUseLiveKitMic())) 1.0 else 0.0
+        val effectiveVol = if (enabled || takeoverActive) 1.0 else 0.0
         remoteVolume = effectiveVol
         roomRef.get()?.let { applyAllRemoteVolumes(it, effectiveVol) }
     }
 
-    override fun setRemoteControlMode(enabled: Boolean) {
-        remoteControlEnabled = enabled || currentDriverKind != "bluez_hfp"
-        val room = roomRef.get() ?: return
-        if (takeoverActive) {
-            val useMic = shouldUseLiveKitMic()
-            val vol = if (useMic || monitorAudioEnabled) 1.0 else 0.0
-            remoteVolume = vol
-            applyAllRemoteVolumes(room, vol)
-            scope.launch {
-                runCatching { room.localParticipant.setMicrophoneEnabled(useMic) }
-            }
-        }
-    }
-
-    override fun setTakeoverAudioActive(active: Boolean, keepScoAttached: Boolean) {
+    override fun setTakeoverAudioActive(active: Boolean) {
         takeoverActive = active
-        val room = roomRef.get() ?: return
-        val useLiveKitMic = keepScoAttached || shouldUseLiveKitMic()
-        if (!useLiveKitMic) {
-            // 同机蓝牙模式：接管时由 G15 释放 SCO 交给系统通话，App 静音并关闭 LiveKit 麦克风防回音/抢麦；
-            // 交回 AI 后恢复用户设定的实时旁听音量。
-            val vol = if (active) 0.0 else if (monitorAudioEnabled) 1.0 else 0.0
-            remoteVolume = vol
-            applyAllRemoteVolumes(room, vol)
-            scope.launch {
-                runCatching { room.localParticipant.setMicrophoneEnabled(false) }
-            }
-            return
-        }
-        // 备用机远程控制或非蓝牙驱动：接管时强制开启旁听并打开主力机 LiveKit 麦克风，交回 AI 时关闭麦克风。
         if (active) {
             monitorAudioEnabled = true
         }
+        val room = roomRef.get() ?: return
         val vol = if (active || monitorAudioEnabled) 1.0 else 0.0
         remoteVolume = vol
         applyAllRemoteVolumes(room, vol)
@@ -227,9 +190,6 @@ class PstnLiveKitObserver(
             runCatching { room.localParticipant.setMicrophoneEnabled(active) }
         }
     }
-
-    private fun shouldUseLiveKitMic(): Boolean =
-        remoteControlEnabled || currentDriverKind != "bluez_hfp"
 
     override fun close() {
         closeInternal()
