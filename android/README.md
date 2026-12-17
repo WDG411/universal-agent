@@ -72,7 +72,7 @@ com.agentreact.android
   - 会话过期通过 `AuthorizedHttpTransport.sessionExpiredEvents: SharedFlow<Unit>` 由 `SessionCoordinator` 订阅并执行单一全量清场（含清空代打草稿与录音缓存）。
   - **统一全局顶部消息提示与系统弹窗**：`AppShell` 与各 `ModalBottomSheet`（`FlFormSheet` / `PstnCallSetupSheet` / `PstnCallReplaySheet`）顶部挂载 Material 3 悬浮 `AppMessageHost` 并通过 `LocalAppFeedback` + `AppFeedbackController.hostStack` 多窗口宿主栈协调（仅最顶层窗口顶部展示、支持上滑关闭、`FeedbackBanners` 自动桥接、零内联挤压抖动）；编辑表单与删除/退出确认统一收口至 `FlFormSheet`（含 `imePadding()` 与未保存修改二次确认）、`FlConfirmDialog` 与 `FlTagPill`。
   - **代打电话体验闭环**：`PstnSetupDraft` 持久暂存表单防误滑丢失（侧栏展示「代打电话 · 草稿」）；`PstnContactsPickerCard` 置顶打通软件常用通讯录（无需系统权限，选中自动切分身）并融合去重手机通讯录；对话内「通话归档」卡片与「最近代打记录」内嵌 `PstnRecordingMiniPlayer`，点击「边听边看」呼出 `PstnCallReplaySheet` 实现双端字幕高亮与点字跳音。
-  - 受控开关联动：当后台 `knowledge_entry` 开关关闭时，设置页、聊天页、模型角色绑定与侧栏/附件抽屉自动隐藏知识库相关入口；当服务端切回无 PSTN 的主干版本（`/api/pstn/status` 返回 `404`）时，代打电话入口自动静默隐藏。
+  - 受控开关联动：当后台 `knowledge_entry` 开关关闭时，设置页、聊天页、模型角色绑定与侧栏/附件抽屉自动隐藏知识库相关入口；当服务端未启用 PSTN 能力（`/api/pstn/status` 返回 `404`）时，代打电话入口自动静默隐藏。
 
 ## 核心网络与纯 LiveKit WebRTC 语音协议契约
 

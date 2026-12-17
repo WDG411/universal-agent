@@ -10,7 +10,7 @@
 
 ## 2. 分支与提交铁律
 
-- **单一主干 `main`**：不再使用 `dev` 分支。所有特性/修复分支均基于最新 `origin/main` 切出，直接向 `main` 提 PR 并合并（单次审核、单次发版），合并后自动清理远端与本地特性分支并快进同步本地 `main`。
+- **Android 主分支 `android`**：本仓（`agent-react-android`）以 `android` 为长期主干分支。所有特性/修复分支均基于最新 `origin/android` 切出，向 `android` 提 PR 并合并（单次审核、单次发版），合并后自动清理远端与本地特性分支并快进同步本地 `android`（亦可直接使用 `python3 scripts/androidctl.py ship` 一键封装校验与合入）。
 - **中文约定**：所有 commit 提交信息、Issue 标题与正文、PR 标题与正文统一使用**中文**，采用 Conventional Commits 前缀（如 `feat(rbac): ...`、`fix(frontend): ...`、`docs(agents): ...`）。
 
 ## 3. 一站式脚本协议（命令行零 `git` 关键字）
@@ -25,8 +25,7 @@
   "message": "feat(mod): 本次中文提交说明",
   "title": "feat(mod): 本次中文 PR 标题（可省略，默认复用 message）",
   "body": "## 变更说明\n...",
-  "base": "main",
-  "deploy": "auto",
+  "base": "android",
   "issue": null,
   "push": true,
   "sync_base": true
@@ -41,14 +40,14 @@ python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json
 
 ### 方式二：CLI 参数协议
 ```bash
-# 1. 切出工作分支（默认基于 main）
-python3 scripts/gitee_mcp.py work-start --branch feat/xxx --from main --sync
+# 1. 切出工作分支（默认基于 android）
+python3 scripts/gitee_mcp.py work-start --branch feat/xxx --from android --sync
 
 # 2. 创建 Issue（正文先写入 /tmp/issue_body.md）
 python3 scripts/gitee_mcp.py issue-create --title "fix: 修复 XXX" --body-file /tmp/issue_body.md
 
-# 3. 暂存 + 提交 + 推送 + 建 PR + 复核 + 合并到 main + 删远端源分支 + 同步本地 main
-python3 scripts/gitee_mcp.py pr-ship --branch feat/xxx --stage-all -m "feat(console): ..." --body-file /tmp/pr_body.md --deploy auto --push --sync-base
+# 3. 暂存 + 提交 + 推送 + 建 PR + 复核 + 合并到 android + 删远端源分支 + 同步本地 android
+python3 scripts/gitee_mcp.py pr-ship --branch feat/xxx --stage-all -m "feat(android): ..." --body-file /tmp/pr_body.md --base android --push --sync-base
 
 # 4. 仅预览不写入
 python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json --dry-run
