@@ -170,7 +170,7 @@ internal fun SettingsPstnSubPage(
             contactsRepository = contactsRepository,
             busy = busy,
             onDismiss = { dialog = SettingsPstnDialogState.None },
-            onSave = { id, displayName, phone, relationship, notes, preferredPersonaId ->
+            onSave = { id, displayName, phone, nickname, relationship, profileBackground, communicationTips, notes, preferredPersonaId ->
                 pstnCoordinator.saveContactNote(
                     displayName = displayName,
                     phoneNumber = phone,
@@ -178,6 +178,9 @@ internal fun SettingsPstnSubPage(
                     notes = notes,
                     preferredPersonaId = preferredPersonaId,
                     id = id,
+                    nickname = nickname,
+                    profileBackground = profileBackground,
+                    communicationTips = communicationTips,
                 )
                 dialog = SettingsPstnDialogState.None
             },
@@ -383,7 +386,12 @@ private fun PstnContactsManageTab(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = contact.displayName.ifBlank { contact.phoneNumber },
+                                text = buildString {
+                                    append(contact.displayName.ifBlank { contact.phoneNumber })
+                                    if (contact.nickname.isNotBlank() && contact.nickname != contact.displayName) {
+                                        append("（${contact.nickname}）")
+                                    }
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -406,10 +414,30 @@ private fun PstnContactsManageTab(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (contact.notes.isNotBlank()) {
+                        if (contact.profileBackground.isNotBlank()) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = contact.notes,
+                                text = "档案：${contact.profileBackground}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (contact.communicationTips.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = "沟通：${contact.communicationTips}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (contact.notes.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = "备注：${contact.notes}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,

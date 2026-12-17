@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
@@ -40,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.contacts.DeviceContactsRepository
@@ -210,7 +212,10 @@ internal fun PstnContactNoteCard(
     onSaveContact: (
         displayName: String,
         phoneNumber: String,
+        nickname: String,
         relationship: String,
+        profileBackground: String,
+        communicationTips: String,
         notes: String,
         preferredPersonaId: String?,
     ) -> Unit,
@@ -225,20 +230,35 @@ internal fun PstnContactNoteCard(
     }
 
     var expanded by remember(normalized) { mutableStateOf(false) }
+    var nickname by remember(normalized, matched?.updatedAt) {
+        mutableStateOf(matched?.nickname.orEmpty())
+    }
     var relationship by remember(normalized, matched?.updatedAt) {
         mutableStateOf(matched?.relationship.orEmpty())
+    }
+    var profileBackground by remember(normalized, matched?.updatedAt) {
+        mutableStateOf(matched?.profileBackground.orEmpty())
+    }
+    var communicationTips by remember(normalized, matched?.updatedAt) {
+        mutableStateOf(matched?.communicationTips.orEmpty())
     }
     var notes by remember(normalized, matched?.updatedAt) {
         mutableStateOf(matched?.notes.orEmpty())
     }
 
+    val summaryParts = remember(matched) {
+        buildList {
+            if (!matched?.nickname.isNullOrBlank()) add("称呼：${matched?.nickname}")
+            if (!matched?.relationship.isNullOrBlank()) add(matched!!.relationship)
+            if (!matched?.profileBackground.isNullOrBlank()) add(matched!!.profileBackground)
+            if (!matched?.communicationTips.isNullOrBlank()) add(matched!!.communicationTips)
+            if (!matched?.notes.isNullOrBlank()) add(matched!!.notes)
+        }
+    }
     val summary = when {
-        matched == null -> "未记录专属备注 · 点击添加（如关系、偏好），下次呼叫自动带入"
-        matched.relationship.isNotBlank() && matched.notes.isNotBlank() ->
-            "${matched.relationship} · ${matched.notes}"
-        matched.relationship.isNotBlank() -> matched.relationship
-        matched.notes.isNotBlank() -> matched.notes
-        else -> "已呼叫 ${matched.callCount} 次 · 点击补充专属备注"
+        matched == null -> "未建立对方信息档案 · 点击补充称呼、背景、常去地点与沟通风格"
+        summaryParts.isNotEmpty() -> summaryParts.joinToString(" · ")
+        else -> "已呼叫 ${matched.callCount} 次 · 点击补充对方信息档案"
     }
 
     Surface(
@@ -265,7 +285,7 @@ internal fun PstnContactNoteCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "对方专属备注（自动带入分身上下文）",
+                        text = "对方信息档案（通话时自动带入上下文）",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -292,21 +312,55 @@ internal fun PstnContactNoteCard(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedTextField(
+                        value = nickname,
+                        onValueChange = { nickname = it },
+                        label = { Text("平时称呼 / 外号") },
+                        placeholder = { Text("例如：文子哥 / 老黄 / 张师傅") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                        shape = FlInnerShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
                         value = relationship,
                         onValueChange = { relationship = it },
                         label = { Text("关系标签") },
-                        placeholder = { Text("例如：顺丰快递员 / 物业管家 / 客户经理") },
+                        placeholder = { Text("例如：发小 / 大学同学 / 顺丰快递员") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                        shape = FlInnerShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = profileBackground,
+                        onValueChange = { profileBackground = it },
+                        label = { Text("对方背景档案（职业、常去地点、习惯、共同经历等）") },
+                        placeholder = { Text("例如：住天河，下班一般七点，常一起去奥体打羽毛球") },
+                        minLines = 2,
+                        maxLines = 4,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                        shape = FlInnerShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = communicationTips,
+                        onValueChange = { communicationTips = it },
+                        label = { Text("沟通风格与注意事项") },
+                        placeholder = { Text("例如：熟人随意互怼口吻，直接约时间别太客套") },
+                        minLines = 1,
+                        maxLines = 3,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                         shape = FlInnerShape,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = notes,
                         onValueChange = { notes = it },
-                        label = { Text("专属备注") },
-                        placeholder = { Text("例如：默认放门口鞋柜，无需电话二次确认") },
+                        label = { Text("专属备注（选填）") },
+                        placeholder = { Text("例如：默认放门口鞋柜，无需二次确认") },
                         minLines = 1,
                         maxLines = 3,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                         shape = FlInnerShape,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -319,16 +373,25 @@ internal fun PstnContactNoteCard(
                                 onSaveContact(
                                     contactName.ifBlank { matched?.displayName ?: normalized },
                                     normalized,
+                                    nickname,
                                     relationship,
+                                    profileBackground,
+                                    communicationTips,
                                     notes,
                                     selectedPersonaId,
                                 )
                                 expanded = false
                             },
-                            enabled = !isSaving && (relationship.isNotBlank() || notes.isNotBlank()),
+                            enabled = !isSaving && (
+                                nickname.isNotBlank() ||
+                                    relationship.isNotBlank() ||
+                                    profileBackground.isNotBlank() ||
+                                    communicationTips.isNotBlank() ||
+                                    notes.isNotBlank()
+                                ),
                             shape = FlPillShape,
                         ) {
-                            Text("保存备注")
+                            Text("保存对方档案")
                         }
                     }
                 }

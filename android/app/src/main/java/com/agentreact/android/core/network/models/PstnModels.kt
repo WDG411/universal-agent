@@ -102,8 +102,11 @@ data class PstnContact(
     val id: String = "",
     @SerialName("display_name") val displayName: String = "",
     @SerialName("phone_number") val phoneNumber: String = "",
+    val nickname: String = "",
     val relationship: String = "",
     @SerialName("preferred_persona_id") val preferredPersonaId: String? = null,
+    @SerialName("profile_background") val profileBackground: String = "",
+    @SerialName("communication_tips") val communicationTips: String = "",
     val notes: String = "",
     @SerialName("call_count") val callCount: Int = 0,
     @SerialName("last_called_at") val lastCalledAt: String? = null,
@@ -115,8 +118,11 @@ data class PstnContactSaveRequest(
     val id: String? = null,
     @SerialName("display_name") val displayName: String,
     @SerialName("phone_number") val phoneNumber: String,
+    val nickname: String = "",
     val relationship: String = "",
     @SerialName("preferred_persona_id") val preferredPersonaId: String? = null,
+    @SerialName("profile_background") val profileBackground: String = "",
+    @SerialName("communication_tips") val communicationTips: String = "",
     val notes: String = "",
 )
 

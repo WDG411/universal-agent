@@ -245,6 +245,9 @@ internal class PstnAssetsController(
         notes: String,
         preferredPersonaId: String? = null,
         id: String? = null,
+        nickname: String = "",
+        profileBackground: String = "",
+        communicationTips: String = "",
     ) {
         val cleanPhone = DeviceContactsRepository.normalizePhoneForDial(phoneNumber)
         val cleanName = displayName.trim().ifBlank { cleanPhone }
@@ -257,8 +260,11 @@ internal class PstnAssetsController(
                         id = id?.takeIf { it.isNotBlank() },
                         displayName = cleanName,
                         phoneNumber = cleanPhone,
+                        nickname = nickname.trim(),
                         relationship = relationship.trim(),
                         preferredPersonaId = preferredPersonaId?.takeIf { it.isNotBlank() },
+                        profileBackground = profileBackground.trim(),
+                        communicationTips = communicationTips.trim(),
                         notes = notes.trim(),
                     ),
                 )

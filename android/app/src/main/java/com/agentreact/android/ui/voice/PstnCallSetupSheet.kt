@@ -95,7 +95,10 @@ fun PstnCallSetupSheet(
     onSaveContactNote: (
         displayName: String,
         phoneNumber: String,
+        nickname: String,
         relationship: String,
+        profileBackground: String,
+        communicationTips: String,
         notes: String,
         preferredPersonaId: String?,
     ) -> Unit,
@@ -289,6 +292,7 @@ fun PstnCallSetupSheet(
                                 label = { Text("本次代打沟通目标（可微调）") },
                                 minLines = 2,
                                 maxLines = 4,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                                 shape = FlInnerShape,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -303,6 +307,7 @@ fun PstnCallSetupSheet(
                                 label = { Text(openingSourceLabel) },
                                 minLines = 2,
                                 maxLines = 4,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                                 shape = FlInnerShape,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -313,6 +318,7 @@ fun PstnCallSetupSheet(
                                 placeholder = { Text("例如备选时间、底线条件等") },
                                 minLines = 1,
                                 maxLines = 3,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                                 shape = FlInnerShape,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -475,7 +481,10 @@ fun PstnCallSetupSheet(
                         label = { Text("对方称呼（可选）") },
                         placeholder = { Text("例如 张师傅 / 顺丰快递") },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Next,
+                        ),
                         shape = FlInnerShape,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -487,6 +496,7 @@ fun PstnCallSetupSheet(
                         placeholder = { Text("例如：告诉快递员把包裹放门口鞋柜上，到了发个短信就行") },
                         minLines = 2,
                         maxLines = 4,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                         shape = FlInnerShape,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -498,6 +508,7 @@ fun PstnCallSetupSheet(
                         placeholder = { Text("例如：备选时间、特殊要求或注意事项") },
                         minLines = 1,
                         maxLines = 3,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                         shape = FlInnerShape,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -507,6 +518,10 @@ fun PstnCallSetupSheet(
                         onValueChange = { v -> onUpdateDraft { it.copy(customOpeningLine = v) } },
                         label = { Text("自定义首句开场白（留空由 AI 按本人语气生成）") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Done,
+                        ),
                         shape = FlInnerShape,
                         modifier = Modifier.fillMaxWidth(),
                     )

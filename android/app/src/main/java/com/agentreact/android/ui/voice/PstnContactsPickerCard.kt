@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContactPhone
@@ -40,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.contacts.DeviceContactItem
@@ -97,7 +99,10 @@ internal fun PstnContactsPickerCard(
         } else {
             savedContacts.filter { c ->
                 c.displayName.lowercase().contains(trimmedQuery) ||
+                    c.nickname.lowercase().contains(trimmedQuery) ||
                     c.relationship.lowercase().contains(trimmedQuery) ||
+                    c.profileBackground.lowercase().contains(trimmedQuery) ||
+                    c.communicationTips.lowercase().contains(trimmedQuery) ||
                     c.notes.lowercase().contains(trimmedQuery) ||
                     c.phoneNumber.lowercase().contains(trimmedQuery) ||
                     (digitsQuery.isNotEmpty() &&
@@ -156,7 +161,7 @@ internal fun PstnContactsPickerCard(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("搜索姓名、关系、备注或号码…") },
+                placeholder = { Text("搜索姓名、称呼、档案、备注或号码…") },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Rounded.Search,
@@ -165,6 +170,7 @@ internal fun PstnContactsPickerCard(
                     )
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                 shape = FlInnerShape,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -312,7 +318,12 @@ private fun SavedContactRow(
                     modifier = Modifier.size(15.dp),
                 )
                 Text(
-                    text = contact.displayName.ifBlank { contact.phoneNumber },
+                    text = buildString {
+                        append(contact.displayName.ifBlank { contact.phoneNumber })
+                        if (contact.nickname.isNotBlank() && contact.nickname != contact.displayName) {
+                            append("（${contact.nickname}）")
+                        }
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -326,6 +337,11 @@ private fun SavedContactRow(
                     FlTagPill(text = preferredPersonaName, highlight = false)
                 }
             }
+            val detailPreview = listOf(
+                contact.profileBackground,
+                contact.communicationTips,
+                contact.notes,
+            ).firstOrNull { it.isNotBlank() }.orEmpty()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -336,9 +352,9 @@ private fun SavedContactRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (contact.notes.isNotBlank()) {
+                if (detailPreview.isNotBlank()) {
                     Text(
-                        text = "· ${contact.notes}",
+                        text = "· $detailPreview",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

@@ -193,20 +193,29 @@ internal fun PstnContactEditDialog(
         id: String?,
         displayName: String,
         phoneNumber: String,
+        nickname: String,
         relationship: String,
+        profileBackground: String,
+        communicationTips: String,
         notes: String,
         preferredPersonaId: String?,
     ) -> Unit,
 ) {
     val initialDisplayName = editing?.displayName.orEmpty()
     val initialPhone = editing?.phoneNumber.orEmpty()
+    val initialNickname = editing?.nickname.orEmpty()
     val initialRelation = editing?.relationship.orEmpty()
+    val initialProfileBackground = editing?.profileBackground.orEmpty()
+    val initialCommunicationTips = editing?.communicationTips.orEmpty()
     val initialNotes = editing?.notes.orEmpty()
     val initialPersonaId = editing?.preferredPersonaId
 
     var displayName by remember(editing?.id) { mutableStateOf(initialDisplayName) }
     var phoneNumber by remember(editing?.id) { mutableStateOf(initialPhone) }
+    var nickname by remember(editing?.id) { mutableStateOf(initialNickname) }
     var relationship by remember(editing?.id) { mutableStateOf(initialRelation) }
+    var profileBackground by remember(editing?.id) { mutableStateOf(initialProfileBackground) }
+    var communicationTips by remember(editing?.id) { mutableStateOf(initialCommunicationTips) }
     var notes by remember(editing?.id) { mutableStateOf(initialNotes) }
     var preferredPersonaId by remember(editing?.id) { mutableStateOf(initialPersonaId) }
     var showDevicePicker by remember { mutableStateOf(false) }
@@ -214,15 +223,18 @@ internal fun PstnContactEditDialog(
     val cleanPhone = remember(phoneNumber) { DeviceContactsRepository.normalizePhoneForDial(phoneNumber) }
     val hasUnsavedChanges = displayName.trim() != initialDisplayName.trim() ||
         phoneNumber.trim() != initialPhone.trim() ||
+        nickname.trim() != initialNickname.trim() ||
         relationship.trim() != initialRelation.trim() ||
+        profileBackground.trim() != initialProfileBackground.trim() ||
+        communicationTips.trim() != initialCommunicationTips.trim() ||
         notes.trim() != initialNotes.trim() ||
         preferredPersonaId != initialPersonaId
 
     FlFormSheet(
-        title = if (editing == null) "新建常用联系人" else "编辑联系人备注",
-        subtitle = "在代打电话面板的通讯录中可直接选用并带入备注与分身",
+        title = if (editing == null) "新建对方信息档案" else "编辑对方信息档案",
+        subtitle = "记录对方称呼、关系、背景习惯与沟通风格，通话时自动带入上下文",
         icon = Icons.Rounded.ContactPhone,
-        confirmLabel = if (editing == null) "添加到通讯录" else "保存修改",
+        confirmLabel = if (editing == null) "添加到通讯录" else "保存档案",
         confirmEnabled = cleanPhone.isNotEmpty(),
         busy = busy,
         hasUnsavedChanges = hasUnsavedChanges,
@@ -232,7 +244,10 @@ internal fun PstnContactEditDialog(
                 editing?.id,
                 displayName.trim().ifBlank { cleanPhone },
                 cleanPhone,
+                nickname.trim(),
                 relationship.trim(),
+                profileBackground.trim(),
+                communicationTips.trim(),
                 notes.trim(),
                 preferredPersonaId,
             )
@@ -256,10 +271,13 @@ internal fun PstnContactEditDialog(
         OutlinedTextField(
             value = displayName,
             onValueChange = { displayName = it },
-            label = { Text("姓名 / 称呼") },
-            placeholder = { Text("例如：顺丰张师傅 / 物业前台") },
+            label = { Text("姓名 / 备注名") },
+            placeholder = { Text("例如：邓策文 / 顺丰张师傅") },
             singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Text,
+                imeAction = ImeAction.Next,
+            ),
             shape = FlInnerShape,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -277,12 +295,50 @@ internal fun PstnContactEditDialog(
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
+            value = nickname,
+            onValueChange = { nickname = it },
+            label = { Text("平时称呼 / 外号（选填）") },
+            placeholder = { Text("例如：文子哥 / 老黄 / 张师傅") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Text,
+                imeAction = ImeAction.Next,
+            ),
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
             value = relationship,
             onValueChange = { relationship = it },
-            label = { Text("关系标签") },
-            placeholder = { Text("例如：快递员 / 物业管家 / 客户经理") },
+            label = { Text("与我的关系") },
+            placeholder = { Text("例如：发小 / 大学同学 / 快递员 / 物业管家") },
             singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Text,
+                imeAction = ImeAction.Next,
+            ),
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = profileBackground,
+            onValueChange = { profileBackground = it },
+            label = { Text("对方信息档案（职业、常住地、作息、爱好、常去地点、共同经历）") },
+            placeholder = { Text("例如：住天河区，平时六点半下班，常一起去奥体羽毛球馆打球") },
+            minLines = 2,
+            maxLines = 5,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = communicationTips,
+            onValueChange = { communicationTips = it },
+            label = { Text("沟通风格与注意事项（选填）") },
+            placeholder = { Text("例如：熟人随意互怼口吻，直接说时间地点别太客套") },
+            minLines = 2,
+            maxLines = 4,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
             shape = FlInnerShape,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -302,6 +358,7 @@ internal fun PstnContactEditDialog(
             placeholder = { Text("例如：默认放门口鞋柜，无需电话二次确认") },
             minLines = 2,
             maxLines = 4,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
             shape = FlInnerShape,
             modifier = Modifier.fillMaxWidth(),
         )

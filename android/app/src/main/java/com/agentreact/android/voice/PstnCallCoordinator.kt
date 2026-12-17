@@ -174,6 +174,9 @@ class PstnCallCoordinator(
         notes: String,
         preferredPersonaId: String? = null,
         id: String? = null,
+        nickname: String = "",
+        profileBackground: String = "",
+        communicationTips: String = "",
     ) = assetsController.saveContactNote(
         displayName = displayName,
         phoneNumber = phoneNumber,
@@ -181,6 +184,9 @@ class PstnCallCoordinator(
         notes = notes,
         preferredPersonaId = preferredPersonaId,
         id = id,
+        nickname = nickname,
+        profileBackground = profileBackground,
+        communicationTips = communicationTips,
     )
 
     fun deleteContact(id: String) = assetsController.deleteContact(id)

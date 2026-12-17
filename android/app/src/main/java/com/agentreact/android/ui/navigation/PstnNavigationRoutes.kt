@@ -39,13 +39,16 @@ internal fun PstnSetupSheetRoute(
             )
         },
         onDeleteTemplate = viewModel.pstnCoordinator::deleteTemplate,
-        onSaveContactNote = { displayName, phone, relationship, notes, preferredPersonaId ->
+        onSaveContactNote = { displayName, phone, nickname, relationship, profileBackground, communicationTips, notes, preferredPersonaId ->
             viewModel.pstnCoordinator.saveContactNote(
                 displayName = displayName,
                 phoneNumber = phone,
                 relationship = relationship,
                 notes = notes,
                 preferredPersonaId = preferredPersonaId,
+                nickname = nickname,
+                profileBackground = profileBackground,
+                communicationTips = communicationTips,
             )
         },
         onUpdateDraft = viewModel.pstnCoordinator::updateSetupDraft,

@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.BluetoothAudio
@@ -47,7 +49,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,10 +76,16 @@ fun PstnCallMonitorOverlay(
     onClearError: () -> Unit = {},
 ) {
     val appFeedback = LocalAppFeedback.current
+    val focusManager = LocalFocusManager.current
     var showKeypad by remember { mutableStateOf(false) }
     var whisperText by remember { mutableStateOf("") }
     var whisperSpeakNow by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    // 进入通话监看页时清理拨号页号码框残留焦点，防止系统输入法延续数字键盘。
+    LaunchedEffect(uiState.activeCallId) {
+        focusManager.clearFocus(force = true)
+    }
 
     LaunchedEffect(uiState.error, appFeedback) {
         val err = uiState.error?.trim()
@@ -351,9 +362,9 @@ fun PstnCallMonitorOverlay(
                             shape = FlPillShape,
                             modifier = Modifier.height(52.dp),
                         ) {
-                            Icon(Icons.Rounded.Dialpad, contentDescription = "拨号键盘", modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Dialpad, contentDescription = "语音导航拨号盘", modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("键盘")
+                            Text("拨号盘")
                         }
 
                         Button(
@@ -460,8 +471,19 @@ private fun PstnWhisperInputBar(
                 OutlinedTextField(
                     value = text,
                     onValueChange = onTextChange,
-                    placeholder = { Text("例如：同意改七点，要靠窗") },
+                    placeholder = { Text("例如：改约八点半，不去那个馆") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Text,
+                        imeAction = ImeAction.Send,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (!isSending && text.isNotBlank()) {
+                                onSend()
+                            }
+                        },
+                    ),
                     shape = FlInnerShape,
                     modifier = Modifier.weight(1f),
                 )
@@ -563,6 +585,11 @@ private fun PstnDtmfKeypad(
             modifier = Modifier.padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            Text(
+                text = "语音导航按键（DTMF）",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             if (history.isNotEmpty()) {
                 Text(
                     text = "已发送按键：${history.joinToString(" ")}",
