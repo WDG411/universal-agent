@@ -16,17 +16,17 @@
 
 1. **控制面（`gateway-server :18000`）**：
    - 管理用户私有克隆音色（`identity.voice_profiles`）与系统音色目录（动态探测本地 GPU TTS 网关 `/health` 返回 3 个本地克隆音色 `my_voice` / `my_voice_calm` / `my_voice_bright`，叠加 3 个免费 Edge-TTS 音色 `zh-CN-XiaoxiaoNeural` / `zh-CN-YunxiNeural` / `zh-HK-HiuMaanNeural`）。
-   - 提供 `/api/voice/sessions`（签发 LiveKit HS256 JWT 并调度 `voice-media` 进房）、`/api/voice/config`、`/api/voice/voices`、`/api/voice/preview`、`/api/voice/delete` 及 Android 离线 ASR 模型下载接口。
+   - 提供 `/api/voice/sessions`（签发 LiveKit HS256 JWT 并调度 `voice-media` 进房）、`/api/voice/config`、`/api/voice/voices`、`/api/voice/preview`、`/api/voice/transcribe`（16kHz PCM/WAV base64 经 `voice-media` SenseVoiceSmall 转写，供耳语「按住说话」复用）、`/api/voice/delete` 及 Android 离线 ASR 模型下载接口。
    - 提供内部 `/api/chat/voice-prepare`（统一 `PreparedChatTurn` + `VoiceConfig`，支持 `warmup: true` 无副作用预热）与 `/api/chat/voice-commit`（失败返 `500`，首轮自动生成会话标题）。
-   - 提供 `/api/pstn/*` 代打电话全套治理接口（状态探测、多套第一人称分身档案、常用联系人、场景模板、蓝牙配对窗口、HITL 外呼确认单生成与启动、接管切换、DTMF、实时提词 `whisper`、挂断、接通/终态内部回调、HTTP Range 录音回放与双端字幕时间轴查询）。
+   - 提供 `/api/pstn/*` 代打电话全套治理接口（状态探测、多套第一人称分身档案、常用联系人、场景模板、蓝牙配对窗口、HITL 外呼确认单生成与启动、接管切换支持 `release_sco`、DTMF、实时提词 `whisper`、挂断、接通/终态内部回调、HTTP Range 录音回放与双端字幕时间轴查询）。
 2. **独立实时媒体引擎（`voice-media :18201`，`MemoryMax=3G`）**：
-   - 模块化拆分于 `crates/voice-media/src/rtc/{mod,registry,room_session,uplink,turn_executor,turn_tts}.rs` + `SignalingBus`、`control_tags.rs`、`pstn_policy.rs`。
-   - **ASR 与判停链路**：Silero VAD v5（`min_silence_duration=0.10`，`ONSET_CONFIRM_MS=60ms`，`MIN_SPEECH_MS=120ms`，`SHORT_NOISE_DISCARD_MS=250ms`）+ 后台流式 **Paraformer**（仅辅助判停与打断确认，**不向前端推送 `transcript_partial` 草稿**）+ 双信号神经判停 `agent-turn-detector.service`（`127.0.0.1:18202`，`MemoryMax=1536M`，Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl，160ms 超时回退启发式）+ **SenseVoiceSmall** 句尾精修 + `UtteranceFilter` 滤噪。
+   - 模块化拆分于 `crates/voice-media/src/{main,cli,bootstrap,http_server}.rs`、`asr_pipeline/{mod,filter}.rs`、`rtc/{mod,registry,room_session,uplink,uplink_asr,turn_tts}.rs`、`rtc/turn_executor/{mod,settlement,runners}.rs` + `denoiser.rs`、`timeline.rs`、`truncation.rs`、`replay.rs`、`control_tags.rs`、`pstn_policy.rs`。
+   - **ASR 与判停链路**：Silero VAD v5（支持可选 TEN-VAD 与可选 GTCRN 在线降噪）+ 后台流式 **Paraformer**（仅辅助判停与打断确认，**不向前端推送 `transcript_partial` 草稿**）+ 双信号神经判停 `agent-turn-detector.service`（`127.0.0.1:18202`，`MemoryMax=1536M`，Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl 支持多轮历史上下文拼接，160ms 超时回退启发式）+ **SenseVoiceSmall** 句尾精修（含 `/v1/asr/transcribe` 独立语音转写接口）+ `UtteranceFilter` 滤噪；打断后按真实已播报音频比例精确截断助手上下文（`truncation.rs`）。
    - **低延迟推理与播报**：首句问候 RAM 预合成快路径（`<10ms` TTFA）+ 进房/首句并发预热 + 持久 HTTP/2 直连上游 LLM SSE + 本地 GPU 多引擎 TTS 网关（`cosyvoice-tts.service` `:19880`，`MemoryMax=8G`，默认 `Qwen3-TTS` 原生双工流，支持热切 `CosyVoice3` / `CosyVoice2`）`/ws/tts` 双向流原生 24kHz mono s16le PCM + 20ms WebRTC Pacer。
 3. **独立 PSTN 电话桥接网关（`pstn-bridge :18203`，`MemoryMax=256M`）**：
    - 通过 `PstnDriver` 统一硬件抽象（`BluezHfpDriver` 直连 BlueZ D-Bus Profile1 HFP-HF + RFCOMM AT + `BTPROTO_SCO` / 预留 `UsbVoLteModemDriver` / `MockPstnDriver`），支持 HFP 1.7 16kHz mSBC 宽带语音（`libsbc` + `spandsp` PLC）与 8kHz CVSD 自动回退，内置 Google WebRTC `AudioProcessingModule`（AEC3/NS/HPF/AGC）与 `AudioResampler`、未接通静音门控、55s 振铃超时挂断及接通后 16kHz 单声道混音录音旁路（经 RabbitMQ `q.pstn.recording` 异步 `ffmpeg` 转码 M4A 归档至 MinIO）。
 4. **双端同构状态机（Web & Android）**：
-   - 统一 9 态 FSM（`off > connecting > reconnecting > muted > checking_barge_in > speaking > thinking > listening_active > listening_idle`）+ `VoiceTurnGate` 防打断串帧 + 服务端 `VadState` 为唯一 `userSpeaking` 真相源；Android 端额外提供纯函数 `PstnCallStateReducer` 与不抢占 SCO 的 `PstnLiveKitObserver`。
+   - 统一 9 态 FSM（`off > connecting > reconnecting > muted > checking_barge_in > speaking > thinking > listening_active > listening_idle`）+ `VoiceTurnGate` 防打断串帧 + 服务端 `VadState` 为唯一 `userSpeaking` 真相源；Android 端代打电话监看页默认开启实时旁听，点击「我来接管」统一保持服务端线路不断连（`release_sco = false`）并启用 App 内麦克风直接对讲（屏蔽底层蓝牙/VoLTE 硬件差异），配合 `PstnCallStateReducer` 丢弃终态残余帧。
    - 协议采用 `serde_json` 标准 Proto3 oneof JSON（`contracts/proto/agent/v2/voice_signaling.proto`），覆盖 **13 种下行事件**（含 `turn_start`、`call_state`、`dtmf_sent`）与 **9 种上行指令**（含 `kb_ids`、`call_active`、`human_takeover`、`send_dtmf`、`whisper_hint`、`hangup_call`）。
 
 ---

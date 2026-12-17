@@ -15,6 +15,7 @@
 | `GET /api/voice/voices` | 查询当前用户私有克隆音色列表 | 无 | `200`: `VoiceProfile[]`（`id`, `name`, `model_id`, `upstream_voice_id`, `status`, `language: "zh-CN"`, `is_free: true`, `is_cloned: true`, `sample_rate: 24000`） |
 | `POST /api/voice/sessions`<br/>`POST /api/voice/webrtc/session` | 创建 LiveKit 语音房间、签发 HS256 JWT 并调度 `voice-media` 进房 | `{ conversation_id / thread_id, voice_id / system_model_id, speed? }`（`speed ∈ [0.5, 2.0]`，默认 `1.0`；`asr_mode` 锁定 `"dual"`） | `200`: `{ session_id, livekit_url, token, room_name, voice_id, output_sample_rate: 24000 }`；错误码 `400 INVALID_SPEED`、`503 VOICE_NOT_CONFIGURED`、`503 VOICE_MEDIA_UNAVAILABLE` |
 | `POST /api/voice/preview` | 音色试听（代理请求本地 GPU TTS 网关 `:19880/tts`） | `{ voice_id, text?, speed? }` | `200` 音频流；失败显式报错，严禁静默跨音色降级 |
+| `POST /api/voice/transcribe` | 短语音转写（代理至 `voice-media :18201/v1/asr/transcribe` 复用常驻 SenseVoiceSmall） | `{ pcm_16k_base64 }`（16kHz mono s16le PCM/WAV base64，请求体上限 `2 MiB`） | `200`: `{ text, lang, emotion, duration_ms, asr_ms }`（供代打电话耳语「按住说话」实时转写） |
 | `POST /api/voice/delete` | 删除用户私有克隆音色 | `{ voice_id }` | `200`: `{ deleted: true }`（联动异步清理存储资产） |
 | `GET /api/voice/asr-model/info` | Android 端侧离线 ASR 模型元信息 | 无 | `200`: 模型版本、文件大小与下载路径 |
 | `GET /api/voice/asr-model/download`<br/>`GET /api/voice/asr-model/streaming-zipformer/download` | Android 端侧离线模型下载 | 无 | `200` 二进制归档流 |
@@ -83,7 +84,7 @@
 
 ### 2.2 `voice-media` 内部控制面接口（`127.0.0.1:18201`）
 
-单请求上限：`1 MiB`，I/O 超时：`15 s`。写操作校验 `X-Internal-Secret`（恒定时间比较）。
+单请求上限：`2 MiB`（支持最长 ~30s 16kHz PCM base64 转写），I/O 超时：`15 s`。写操作校验 `X-Internal-Secret`（恒定时间比较）。
 
 | 方法与路径 | 鉴权 | 说明 |
 | :--- | :---: | :--- |
@@ -91,6 +92,7 @@
 | `GET /readyz` | 无 | 执行启动自检（环形缓冲、重采样、淡出、VAD、打断机、信令编解码、PlaybackBuffer），成功 `200`，失败 `503` |
 | `POST /v1/sessions/join` | `X-Internal-Secret` | 接收 `{ session_id, room_name, livekit_url, agent_token, user_jwt, conversation_id, voice_id, speed, asr_mode, call_mode?, target_audio_identity?, system_prompt_override?, opening_line?, call_id?, phone_number?, contact_name? }`，异步接入 LiveKit 房间 |
 | `POST /v1/sessions/leave` | `X-Internal-Secret` | 接收 `{ room_name }`，取消会话任务并离开房间，返回 `{ status: "ok", removed: bool }` |
+| `POST /v1/asr/transcribe` | `X-Internal-Secret` | 接收 `{ pcm_16k_base64 \| audio_base64 }`（16kHz s16le PCM 或 44B 头 WAV），经 `spawn_blocking` 调用常驻 SenseVoiceSmall 返回 `{ text, lang, emotion, duration_ms, asr_ms }` |
 | `POST /v1/signaling/validate` | 无 | 校验并规范化回显 `VoiceSignalingEvent` Proto3 oneof JSON |
 
 ---
@@ -104,6 +106,7 @@
   ```json
   {
     "transcript": "帮我查一下明天的",
+    "history": [{ "role": "assistant", "content": "请问您想查哪天的日程？" }],
     "pcm16_b64": "<base64 encoded little-endian i16 PCM, max 8s @ 16kHz>",
     "sample_rate": 16000,
     "silence_ms": 200
@@ -180,7 +183,7 @@
 | 3 | `interrupt` | `{ "type": "interrupt" }` | 立即取消在途轮次、清空 `PlaybackBuffer` 并下发 `hard_cancel` |
 | 4 | `speech_end` | `{ "type": "speech_end" }` | 唤醒 `speech_end_notify`，通知 `TurnAsrPipeline` 立即 `flush()` 提交当前语句 |
 | 5 | `call_active` | `{ "type": "call_active", "opening_line"?: string }` | `pstn-bridge` 捕获对端接通后触发 AI 首句开场白 |
-| 6 | `human_takeover` | `{ "type": "human_takeover", "active": bool }` | 切换人工接管（暂停/恢复 AI 回复，保持实时 ASR 字幕） |
+| 6 | `human_takeover` | `{ "type": "human_takeover", "active": bool, "release_sco"?: bool }` | 切换人工接管（暂停/恢复 AI 回复并保持实时 ASR 字幕；客户端默认传 `release_sco: false` 保持后端电话通道不断连、由 App 麦克风直连房间对讲） |
 | 7 | `send_dtmf` | `{ "type": "send_dtmf", "digits": string }` | 请求 `pstn-bridge` 发送 DTMF 按键（`0-9`, `*`, `#`） |
 | 8 | `whisper_hint` | `{ "type": "whisper_hint", "text": string, "speak_now": bool }` | PSTN 通话中主人在端侧发送实时提词/指令（`speak_now=true` 时立即触发转述，`false` 时注入下一轮上下文） |
 | 9 | `hangup_call` | `{ "type": "hangup_call", "reason"?: string }` | 请求 `pstn-bridge` 挂断电话，同时触发 `voice-media` 立即置终态、`HardCancel` 停播并退出房间 |

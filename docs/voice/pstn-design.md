@@ -25,7 +25,7 @@
 
 1. **`pstn-gateway`（`crates/pstn-bridge` 进程，`:18203`）**：
    - 上行发布 `pstn-uplink`（16kHz mono PCM：经 Google WebRTC 官方 `AudioProcessingModule` 的 AEC3 回声消除 + NS 降噪 + HPF 高通 + AGC 自动增益处理后的电话对端人声，`PSTN_AEC_DELAY_MS` 默认 `40ms`；mSBC 模式下 16kHz 零重采样直通，CVSD 回退模式下经 WebRTC `AudioResampler` 10ms 分帧多相 Sinc 重采样 `8kHz -> 16kHz`）。**未接通静音门控（驱动无关）**：在收到 `DriverEvent::Active` 前，上下行统一泵入静音帧，拦截回铃音与早媒体且维持 WebRTC 轨道就绪；振铃超过 `55 s`（`MAX_UNANSWERED_DURATION`）自动挂断并标记 `failed`（`no_answer_timeout`）。
-   - 下行订阅房间内的 `agent-*`（AI 克隆音色轨）与 `user-*`（远程人工接管轨，仅在非同机蓝牙方案 A/Mock 下启用），混音限幅后按协商编解码（mSBC 16kHz 直通或 CVSD 经 WebRTC `AudioResampler` 降采样为 `8kHz`）按硬件时钟同步泵入电话上行。
+   - 下行订阅房间内的 `agent-*`（AI 克隆音色轨）与 `user-*`（App 内人工接管麦克风轨），混音限幅后按协商编解码（mSBC 16kHz 直通或 CVSD 经 WebRTC `AudioResampler` 降采样为 `8kHz`）按硬件时钟同步泵入电话上行。
    - 监听 DataChannel 控制帧（`send_dtmf`、`hangup_call`、`human_takeover`）并通过唯一幂等收口 `finalize_call()` 统一处理所有终态出口（挂断、超时、失败、断连）：广播 `hangup_call` 与 `call_state`（留 `80ms` flush 窗口），封口接通后单声道 WAV 录音（未接通零落盘，不录彩铃与运营商提示音），并向网关上报真实接通时长与临时 WAV 路径。接通瞬间另异步回调 `/api/pstn/internal/call-answered` 记精确 `answered_at` 以对齐双端字幕时间戳。
 2. **`agent-<session_id>`（`crates/voice-media` 进程，`:18201`）**：
    - `JoinSessionRequest` 指定 `call_mode = "pstn_outbound"`、`target_audio_identity = "pstn-gateway"`、`system_prompt_override` 与 `opening_line`。
@@ -33,11 +33,10 @@
    - **运营商失败播报自动挂断（`pstn_policy::detect_carrier_failure_prompt`）**：若运营商将“暂时无人接听 / 电话已关机 / 正在通话中 / 暂时无法接通 / 空号 / 停机 / `subscriber you dialed`”等提示按已接通下发，ASR 命中后立即阻断 LLM、停播并下发 `hangup_call(reason="carrier_no_answer")`。
    - **流式控制标签拦截（`ControlTagStreamFilter`）**：在 LLM `delta` 进入本地 GPU TTS 网关 `bistream_tx`、`ClauseSplitter`、`AssistantToken` 字幕及数据库落库**之前**拦截 `[DTMF:0-9*#]` 与 `[END_CALL]` / `[END_CALL:<reason>]`（如 `carrier`、`voicemail`、`completed`），严禁将控制标签送入 TTS 朗读。检测到 `[END_CALL]` 时待当前告别语播报排空后延迟 400ms 下发 `hangup_call`。
 3. **`user-<user_id>`（Android / Web 监看与接管端）**：
-   - **同机蓝牙防抢占与纯状态归约器（`PstnCallStateReducer`）**：在方案 B（主力手机既拨打蜂窝电话连 G15 蓝牙，又打开 App 监看）下，Android 端使用独立的 `PstnLiveKitObserver`（基于 `NoAudioHandler`，默认远端音量 `0f` 静音看双端实时字幕，不开启本地麦克风、不触碰 `AudioManager.MODE_IN_COMMUNICATION`）。所有 DataChannel 事件统一经零依赖纯函数 `PstnCallStateReducer` 归约：一旦进入 `ended` / `failed` / `idle` 终态，立即清空流式字幕缓冲并丢弃任何延迟到达的残余字幕/Token。
-   - **一键真身接管（`human_takeover`）**：
-     - 收到 `human_takeover(active=true)` 时，`voice-media` 立即 `HardCancel` 当前播报并进入纯转写静默态（仅推送对方 ASR 字幕，不触发 LLM）；
-     - 在 **方案 B（`bluez_hfp`）** 下，`pstn-bridge` 主动释放蓝牙 SCO 音频连接（保持 RFCOMM 通话状态监听），Android 系统原生在 `<50ms` 内自动将蜂窝通话切回手机自身听筒/免提，用户直接用手机原生通话无延迟沟通；点「交回 AI」时重新建立 SCO 连接恢复 AI 对话；
-     - 在 **方案 A / Mock** 下，App 开启 LiveKit 本地麦克风与扬声器通过 WebRTC 远程接管通话。
+   - **默认实时旁听与硬件细节透明（`PstnLiveKitObserver` + `PstnCallStateReducer`）**：Android 端用户界面屏蔽底层硬件通道细节（不暴露蓝牙/备用机切换，亦无手动拨号盘）；进入通话监看页默认开启实时旁听（`monitorAudioEnabled = true`，左下角圆形音量键可一键静音），并通过 `PstnWhisperInputBar` + `Pcm16kRecorder` 支持文字及「按住说话」SenseVoice 转写耳语提词（`POST /api/voice/transcribe`）。所有 DataChannel 事件统一经零依赖纯函数 `PstnCallStateReducer` 归约：一旦进入 `ended` / `failed` / `idle` 终态，立即清空流式字幕缓冲并丢弃任何延迟到达的残余字幕/Token。
+   - **一键 App 内真身接管（`human_takeover`，`release_sco = false`）**：
+     - 收到 `human_takeover(active=true, release_sco=false)` 时，`voice-media` 立即 `HardCancel` 当前播报并进入纯转写静默态（仅推送对方 ASR 字幕，不触发 LLM）；
+     - `pstn-bridge` 保持后端电话通道（蓝牙 SCO 或后续 USB VoLTE UAC）持续连接不断开，App 直接开启当前手机 LiveKit 麦克风实时对讲，交回 AI 时仅闭麦恢复 AI 对话（零重连、零炸麦，后续切换 USB 4G VoLTE 模组客户端零改动）；后端 `POST /api/pstn/calls/takeover` 仍保留可选 `release_sco` 参数兼容旧调试路径。
 
 ---
 
@@ -79,7 +78,7 @@ pub trait PstnDriver: Send + Sync {
 | `POST /api/pstn/bluetooth/pair` | Bearer JWT | 开启/关闭 G15 蓝牙 60 秒可发现与自动确认配对窗口 |
 | `POST /api/pstn/calls/prepare` | Bearer JWT | 校验号码合规与频控，结合用户分身档案调用快速模型润色第一人称口语开场白（超时自动回退第一人称模板），写入 `conversation.pstn_calls` 草稿并返回 HITL 确认单 |
 | `POST /api/pstn/calls/start` | Bearer JWT | 校验已审批 `proposal_id`（支持重启后从数据库恢复未过期草稿），按 4 层结构（L1 控制协议 + L2 `system_prompts["pstn_outbound"]` + L3 个人分身档案 + L4 本次目标/补充说明/开场白）拼装 System Prompt 并记录快照，调度 `voice-media` 与 `pstn-bridge` 进房拨号 |
-| `POST /api/pstn/calls/takeover` | Bearer JWT | 切换「我来接管 / 交回 AI」（同步广播 DataChannel `human_takeover`、通知 `pstn-bridge` 切换 SCO 路由并记录事件） |
+| `POST /api/pstn/calls/takeover` | Bearer JWT | 切换「我来接管 / 交回 AI」（支持 `release_sco`，客户端固定传 `false` 保持线路不断连并由 App 麦克风直连房间对讲） |
 | `POST /api/pstn/calls/dtmf` | Bearer JWT | 发送分机号/IVR 按键（`0-9`, `*`, `#`）并记入 `dtmf_history` 与事件时间线 |
 | `POST /api/pstn/calls/whisper` | Bearer JWT | 通话中发送实时提词/转述指令（同步转发 DataChannel `whisper_hint` 至 `voice-media` 并写入 `conversation.pstn_call_events`） |
 | `POST /api/pstn/calls/hangup` | Bearer JWT | 立即挂断当前电话、通知 `voice-media` 离房；正常时由 `pstn-bridge` 回调 `/api/pstn/internal/call-ended` 携带真实接通时长归档（仅在桥接不可达时由网关兜底归档） |

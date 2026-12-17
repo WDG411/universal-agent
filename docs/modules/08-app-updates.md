@@ -86,7 +86,7 @@ Android 应用更新发布模块负责打通 `agent-react-android` CI 构建流�
 | 方法与路径 | 调用方 | 鉴权方式 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `POST /api/updates/android/webhook`（兼容 `/api/app/android-release/webhook`） | GitHub Actions / Gitee CI | **HMAC-SHA256 签名**（`X-Webhook-Signature-256` + `X-Webhook-Timestamp`）或过渡期 `X-Webhook-Secret` | 接收新版本发布并广播 |
-| `GET /api/updates/android/latest`（兼容 `/api/app/android-release/latest`） | Android 客户端 / Web 官网下载页 | **免鉴权**（允许登录前展示最新版本与下载入口） | 返回最新一条已发布版本元数据 |
+| `GET /api/updates/android/latest`（兼容 `/api/app/android-release/latest`） | Android 客户端 / Web 官网下载页 | **免鉴权**（允许登录前展示最新版本与下载入口） | 返回最新一条已发布版本元数据（`published_at` 统一为 ISO-8601 字符串，`sha256` 统一为非空字符串；客户端收到且确认已最新时绝不回落 GitHub 匿名 API） |
 | `GET /api/updates/android/check` | Android 客户端 | **免鉴权** | 传入 `?current_version_code=<int>`，返回是否需更新及是否强更 |
 | `GET /api/console/app-releases` | Web 管理员控制台 | Bearer JWT + `system:settings:write` | 查询历史发版列表（默认最近 20 条）或调整某版本 `mandatory` 标记 |
 | `GET /api/streams/updates` | Android / Web 客户端 | Bearer JWT（支持 `Last-Event-ID` 请求头） | 订阅 `android_release` 实时推送事件 |

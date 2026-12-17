@@ -65,7 +65,10 @@ flowchart LR
 
 ```text
 crates/voice-media/src/
-├── main.rs                 # CLI (--check / --serve) 与内部控制面 HTTP (:18201)
+├── main.rs                 # 启动入口（分发 --check / --serve / --replay）
+├── cli.rs                  # CLI 参数解析与离线 WAV 回放报告输出
+├── bootstrap.rs            # 启动自检与 ONNX 语音组件加载（Silero/TEN-VAD、GTCRN、Paraformer、SenseVoice）
+├── http_server.rs          # 内部控制面 HTTP (:18201)：/healthz、/readyz、/v1/sessions/*、/v1/asr/transcribe
 ├── signaling.rs            # serde_json 标准 Proto3 oneof JSON（13 下行事件 + 9 上行指令）
 ├── control_tags.rs         # PSTN 流式 LLM 控制标签拦截器（[DTMF:X] / [END_CALL] / [END_CALL:<reason>]）
 ├── pstn_policy.rs          # 驱动无关 PSTN 单调生命周期门控（Unanswered->Active->Ended）与运营商失败播报识别
@@ -73,20 +76,25 @@ crates/voice-media/src/
 │   ├── mod.rs              # SignalingBus（Arc<Room> + AtomicU64 单调序号发布总线，零循环依赖）
 │   ├── registry.rs         # VoiceEngine / VoiceEngineConfig / RAII 会话注册表 / 并发预热调度
 │   ├── room_session.rs     # LiveKit 房间生命周期、600s 空闲超时、24kHz 下行音轨发布与上行订阅
-│   ├── uplink.rs           # 16kHz 上行主循环：Silero VAD v5 + ASR + 双信号判停 + 两阶段打断 + PSTN 门控
-│   ├── turn_executor.rs    # 严格串行回合执行器（取消旧轮次并 await 退出 -> 问候快路径或 LLM 调度）
+│   ├── uplink.rs           # 16kHz 上行主循环：事件分发、双阶段打断、附和词吞咽与 PSTN 门控
+│   ├── uplink_asr.rs       # 独立 OS 线程 ONNX VAD/ASR 工作线程与 BargeInEpisode 时间轴追踪
+│   ├── turn_executor/      # 严格串行回合执行器：mod.rs（队列调度）、settlement.rs（打断截断与落库决策）、runners.rs（问候快路径/直读开场白/LLM->TTS）、tests.rs
 │   └── turn_tts.rs         # 本地 GPU TTS 双向流与 Edge-TTS 播报执行子模块
 ├── rtc_control.rs          # 客户端 9 种 DataChannel 控制指令分发与 MutableSessionState
-├── asr_pipeline/           # TurnAsrPipeline（Dual/Zipformer/SenseVoice）+ UtteranceFilter 滤噪
-├── vad_silero.rs           # Silero VAD v5 (Sherpa ONNX C-API，min_silence_duration=0.10)
+├── asr_pipeline/           # mod.rs（TurnAsrPipeline: Dual/Zipformer/SenseVoice）+ filter.rs（UtteranceFilter）+ tests.rs
+├── denoiser.rs             # 可选 GTCRN 在线语音降噪封装（VadOnly / Full）
+├── vad_silero.rs           # Silero VAD v5 / 可选 TEN-VAD (Sherpa ONNX C-API，min_silence_duration=0.10)
 ├── asr_streaming.rs        # 后台流式 Paraformer/Zipformer（仅辅助判停与打断确认，不推草稿字幕）
-├── asr_sensevoice.rs       # SenseVoiceSmall 离线句尾精修（自动标点、ITN、语种、情绪、声学事件）
-├── turn.rs                 # BargeInController（30ms SoftPause / 150ms HardCancel / ResumePlayback）
-├── turn_detector.rs        # DualTurnDetectorClient（:18202/v1/turn-predict，160ms 超时回退启发式）
+├── asr_sensevoice.rs       # SenseVoiceSmall 离线句尾精修与 /v1/asr/transcribe 独立语音转写
+├── turn.rs                 # BargeInController（30ms SoftPause / 150ms HardCancel / ResumePlayback）与附和词识别
+├── turn_detector.rs        # DualTurnDetectorClient（:18202/v1/turn-predict，透传历史上下文与概率分档，160ms 超时回退启发式）
+├── truncation.rs           # 打断后按实际已播报音频比例精确截断助手上下文
+├── timeline.rs             # 结构化 JSONL 帧/轮次/打断时间轴观测记录
+├── replay.rs               # 离线 WAV 注入回放与多配置对比基准引擎
 ├── greeting.rs             # GreetingCache（启动预合成 24kHz PCM 问候语，RAM <10ms TTFA）
 ├── llm_client/             # voice-prepare -> 持久 HTTP/2 直连上游 LLM SSE -> voice-commit
 ├── tts_client.rs           # /ws/tts 双向流 + Edge-TTS (MP3->ffmpeg) + PcmByteDecoder
-├── playback.rs             # 线程安全 24kHz PCM 队列 + 20ms (480 样本 / 960B) WebRTC Pacer
+├── playback.rs             # 线程安全 24kHz PCM 队列 + 20ms (480 样本 / 960B) WebRTC Pacer + 轮次播报采样计数
 ├── audio.rs                # 零堆分配 RMS、280ms Pre-roll 环形缓冲、16k<->24k 重采样、30ms 淡入淡出
 └── sherpa_ffi.rs           # libloading 动态加载 libsherpa-onnx-c-api.so
 ```

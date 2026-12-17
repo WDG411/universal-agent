@@ -13,6 +13,7 @@ pub mod room_session;
 pub mod turn_executor;
 mod turn_tts;
 pub mod uplink;
+mod uplink_asr;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

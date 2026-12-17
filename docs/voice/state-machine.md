@@ -1,6 +1,6 @@
 # 实时语音状态机、打断与双信号判停规范（SSOT）
 
-> **权威基线**：`frontend/src/features/conversations/voice/{voiceCallReducer,voiceTurnGate}.ts`、`crates/voice-media/src/{turn.rs,turn_detector.rs,asr_pipeline/*,vad_silero.rs}`、`crates/voice-media/src/rtc/uplink.rs`  
+> **权威基线**：`frontend/src/features/conversations/voice/{voiceCallReducer,voiceTurnGate}.ts`、`crates/voice-media/src/{turn.rs,turn_detector.rs,truncation.rs,denoiser.rs,asr_pipeline/*,vad_silero.rs}`、`crates/voice-media/src/rtc/{uplink.rs,uplink_asr.rs,turn_executor/*}`  
 > **配套专题**：[全链路语音架构](./architecture.md) · [语音通信协议规范](./protocol.md)
 
 ---
@@ -105,7 +105,7 @@ stateDiagram-v2
 | `soft_pause_fade_ms` | `30 ms` | 检测到疑似人声时立刻对远端播报执行 30ms 平滑淡出，零爆音 |
 | `hard_cancel_confirm_ms` | `150 ms` | 持续语音达到 150ms 或后台 Paraformer 确认出非空 ASR Token 即升级为 `HardCancel` |
 | **咳嗽 / 短噪声恢复** | `< 150 ms` 且无 ASR Token | 语音中断后立即恢复 `Speaking` 并发送 `resume_playback`，不丢失当前回复 |
-| **`start_speaking()` 不变量** | 仅允许 `Idle -> Speaking`，**严禁**覆盖 `SoftPaused` | 防止 50Hz 上行循环轮询 `playback.is_speaking()` 时把 `SoftPaused` 重置回 `Speaking`，彻底杜绝 `SoftPause` 风暴与咳嗽恢复死锁 |
+| **附和词吞咽 & 打断上下文截断** | `turn.rs` + `truncation.rs` | 播报期短促附和词（如「嗯/好的/对」）在 `SoftPaused` 内自动吞咽并恢复播报不误中断；确认 `HardCancel` 后按 `PlaybackBuffer` 真实已播报采样比例精确截断落库文本（附加中断标记），杜绝未播出口内容污染下轮上下文 |
 
 ---
 
@@ -129,7 +129,7 @@ stateDiagram-v2
   2. 为两阶段打断提供 `asr_token_confirmed` 提前硬打断信号。
 - **不向前端推送 `transcript_partial` 草稿字幕**：避免前端字幕闪烁与精修前后跳变；所有用户字幕均以句尾 **SenseVoiceSmall** 精修后的 `transcript_final` 为准。
 
-### 4.3 `UtteranceFilter` 滤噪规则
+### 4.3 `UtteranceFilter` 滤噪规则（`asr_pipeline/filter.rs`）
 在提交给 `turn_executor` 之前，SenseVoiceSmall 精修输出必须通过 `UtteranceFilter::is_valid(text, event)`，否则静默丢弃（不触发 LLM，也不消耗首轮问候快路径）：
 1. **非语音声学事件拦截**：若 SenseVoice 标出非 `Speech` 事件（如 `BGM`、`Laughter`、`Applause`、`Cough`、`Sneeze`、`Noise`），直接拒绝。
 2. **纯标点 / 空内容拦截**：剥离非字母数字字符后为空则拒绝。
@@ -141,7 +141,7 @@ stateDiagram-v2
 
 ## 5. 双信号神经判停决策表（`agent-turn-detector.service`）
 
-`voice-media` 在上行循环中集成 `DualTurnDetectorClient`（`crates/voice-media/src/turn_detector.rs`），调用本地纯 CPU ONNX 融合服务 `agent-turn-detector.service`（`127.0.0.1:18202`，`MemoryMax=1536M`），融合 **Smart Turn v3.2**（音频韵律，最多截取尾段 8 秒 / `128,000` 样本 @ 16kHz）与 **LiveKit turn-detector v0.4.1-intl**（多语言文本语义）。
+`voice-media` 在上行循环中集成 `DualTurnDetectorClient`（`crates/voice-media/src/turn_detector.rs`），调用本地纯 CPU ONNX 融合服务 `agent-turn-detector.service`（`127.0.0.1:18202`，`MemoryMax=1536M`），融合 **Smart Turn v3.2**（音频韵律，最多截取尾段 8 秒 / `128,000` 样本 @ 16kHz）与 **LiveKit turn-detector v0.4.1-intl**（多语言文本语义，自动透传上一轮 assistant 与多轮历史上下文并按概率分档动态映射静音上限）。
 
 ### 触发条件与决策矩阵
 

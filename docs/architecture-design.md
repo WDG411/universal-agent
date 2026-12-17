@@ -168,7 +168,7 @@ agent-react/
 │   │       ├── domains/                    # 8 大业务领域（均全量接入 PG + Redis + MQ）
 │   │       │   ├── auth/                   # http.rs / service/{mod,tokens,types}.rs / pg.rs / store.rs
 │   │       │   ├── chat/                   # http/{mod,streaming,threads,turn_prep,voice_rpc}.rs / llm_stream/ / pg/ / service.rs / store.rs
-│   │       │   ├── console/                # http/{mod,apis_analytics,mail_prompts,milvus_control,tts_engines,users_roles}.rs / pg/ / service.rs
+│   │       │   ├── console/                # http/{mod,apis_analytics,mail,prompts,milvus_control,tts_engines,users_roles}.rs / pg/ / service.rs
 │   │       │   ├── knowledge/              # http/{mod,retrieve,upload}.rs / pg/
 │   │       │   ├── models/                 # http/{mod,mutations}.rs / bailian/{mod,presets}.rs / catalog.rs / catalog_pg.rs / ext/
 │   │       │   ├── pstn/                   # http.rs / persona_http.rs / assets_http.rs / assets_store.rs / call_control_http.rs / recording_http.rs / recording_store.rs / bridge_client.rs / policy.rs / prompt.rs / store.rs / summary.rs
@@ -182,8 +182,10 @@ agent-react/
 │   │       └── graph/                      # mod.rs / routing.rs / tests.rs
 │   ├── voice-media/                        # [二进制] 独立 LiveKit WebRTC 实时语音媒体引擎 (:18201, MemoryMax=3G)
 │   │   └── src/
-│   │       ├── main.rs / main_tests.rs / lib.rs
-│   │       ├── rtc/                        # mod.rs (SignalingBus) / registry.rs / room_session.rs / uplink.rs / turn_executor.rs / turn_tts.rs
+│   │       ├── main.rs / cli.rs / bootstrap.rs / http_server.rs / main_tests.rs / lib.rs
+│   │       ├── rtc/                        # mod.rs (SignalingBus) / registry.rs / room_session.rs / uplink.rs / uplink_asr.rs / turn_executor/{mod,settlement,runners,tests}.rs / turn_tts.rs
+│   │       ├── asr_pipeline/               # mod.rs / filter.rs / tests.rs
+│   │       ├── denoiser.rs / timeline.rs / truncation.rs / replay.rs # GTCRN 降噪 / 时间轴观测 / 打断截断 / 离线 WAV 回放
 │   │       ├── rtc_control.rs              # 9 种 DataChannel 控制指令分发
 │   │       ├── signaling.rs                # serde_json 标准 Proto3 oneof JSON (13 下行 + 9 上行)
 │   │       ├── control_tags.rs             # PSTN 流式标签拦截 ([DTMF:X] / [END_CALL] / [END_CALL:<reason>])
@@ -238,7 +240,7 @@ frontend/src/
 | `core/audio/` & `core/contacts/` & `voice/` | `VoiceCallForegroundService`、`VoicePreviewPlayer`、`PstnRecordingPlayerController`、`DeviceContactsRepository`、`LiveKitVoiceTransport`、`VoiceCallController`（9 态不可变 FSM）、`VoiceSignalingCodec`、`PstnCallCoordinator`、`PstnAssetsController`、`PstnBridgeStatusController`、`PstnCallStateReducer`、`PstnCallSignalingParser`、`PstnLiveKitObserver`。 |
 | `core/update/` & `core/media/` | `AppUpdater`、`AppUpdateCoordinator`、`DeviceMediaRepository`、`AttachmentMessageComposer`。 |
 | `data/repository/` | 7 大仓储：`AuthRepository`、`ChatRepository`、`ModelConsoleRepository`、`KnowledgeRepository`、`VoiceConfigRepository`、`AdminConsoleRepository`、`PstnCallRepository`。 |
-| `ui/` | Jetpack Compose 界面：`auth/`、`chat/`（含 `ChatInspectorDrawer`、`PstnTranscriptClassifier`、`PstnTranscriptItems`）、`models/`、`knowledge/`、`voice/`（含 `PstnCallSetupSheet`、`PstnContactsPickerCard`、`PstnGatewayStatusCard`、`PstnCallMonitorOverlay`、`PstnRecordingMiniPlayer`、`PstnCallReplaySheet`、`PstnAssetsCards`、`PstnPersonaEditorCard`）、`console/tabs/`（8 个管理 Tab 含 `TtsTab`）、`settings/`（含 `SettingsPstnSubPage`、`SettingsPstnDialogs`、`SettingsVoiceSubPage`）、`navigation/`、`theme/`（含顶部悬浮 `AppMessageHost` 与统一表单/确认弹窗 `FlDialogs`）。 |
+| `ui/` | Jetpack Compose 界面：`auth/`、`chat/`（含 `ChatInspectorDrawer`、`PstnTranscriptClassifier`、`PstnTranscriptItems`）、`models/`、`knowledge/`、`voice/`（含 `PstnCallSetupSheet`、`PstnContactsPickerCard`、`PstnGatewayStatusCard`、`PstnCallMonitorOverlay`、`PstnCallMonitorComponents`、`PstnWhisperInputBar`、`PstnRecordingMiniPlayer`、`PstnCallReplaySheet`、`PstnAssetsCards`、`PstnPersonaEditorCard`）、`console/tabs/`（8 个管理 Tab 含 `TtsTab`）、`settings/`（含 `SettingsProfileSubPage`、`SettingsPstnSubPage`、`SettingsPstnDialogs`、`SettingsVoiceSubPage`）、`navigation/`、`theme/`（含顶部悬浮 `AppMessageHost` 与统一表单/确认弹窗 `FlDialogs`）。 |
 
 ### 5.2 Web 与 Android 统一 API 契约及保留的兼容路径
 
@@ -246,12 +248,12 @@ frontend/src/
 
 | 业务域 | 标准 REST 契约路径（Web 优先） | Android 兼容与调用路径 | 状态 |
 | :--- | :--- | :--- | :---: |
-| **认证 (`auth`)** | `POST /api/auth/{login,register,send-code,refresh,logout}`、`GET /api/auth/me` | `POST /api/auth/{login,refresh,logout}`、`GET /api/auth/me` | 已全量接通 PG + Redis |
+| **认证 (`auth`)** | `POST /api/auth/{login,register,send-code,refresh,logout,change-password}`、`GET/PATCH /api/auth/me` | 与 Web 完全一致（含个人信息修改与改密） | 已全量接通 PG + Redis |
 | **会话 (`conversations`)** | `GET/POST /api/conversations`、`GET /api/conversations/{id}/messages`、`PATCH /api/conversations/{id}`、`PATCH /api/conversations/{id}/pin`、`DELETE /api/conversations/{id}` | `GET /api/chat-thread/list`、`POST /api/chat-thread/{create,rename,pin,delete}`、`GET /api/chat-thread/{messages,state}?thread_id=` | 已全量接通 PG + Redis |
 | **执行流 (`runs`)** | `POST /api/conversations/{id}/messages:stream`、`POST /api/conversations/{id}/runs/{run_id}:cancel`、`POST /api/approvals/{id}/decision`、`GET /api/streams/{topic}` | `POST /api/chat/{stream,resume}`、`GET /api/chat/events`、`GET /api/chat/runs/{run_id}/events` | 已全量接通 PG + Redis Streams + MQ |
 | **模型目录 (`models`)** | `GET /api/models`、`GET /api/models/list?include_secrets=`、`GET /api/meta/models`、`POST /api/models/platforms/{create,update,delete,import-bailian}`、`POST /api/models/{create,update,delete,set-role,test-connection}` | 完全一致 | 已全量接通 PG + SEC-01/02 + SSRF |
 | **知识库 (`knowledge`)** | `GET/POST /api/knowledge/bases`、`GET/POST/DELETE /api/knowledge/bases/{id}/documents`、`POST /api/knowledge/bases/{id}/search`、`GET/POST /api/knowledge/settings` | `GET /api/knowledge/list`、`POST /api/knowledge/{create,update,update-config,delete}`、`POST /api/knowledge/document-{upload,ingest,retry,toggle,delete,recommend-chunking}`、`POST /api/knowledge/retrieve`、`GET /api/knowledge/events` | 已全量接通 PG + MinIO + Milvus + MQ（受控开关关闭时返回 `403 API_DISABLED`） |
-| **实时语音 (`voice`)** | `GET /api/voice/{voices,config}`、`POST /api/voice/{sessions,preview,delete}` | `GET /api/voice/config`、`POST /api/voice/{preview,webrtc/session}`、`GET /api/voice/asr-model/{info,download,streaming-zipformer/download}` | 已全量接通 `voice-media` + TTS 网关 |
+| **实时语音 (`voice`)** | `GET /api/voice/{voices,config}`、`POST /api/voice/{sessions,preview,transcribe,delete}` | `GET /api/voice/config`、`POST /api/voice/{preview,transcribe,webrtc/session}`、`GET /api/voice/asr-model/{info,download,streaming-zipformer/download}` | 已全量接通 `voice-media` + TTS 网关 |
 | **PSTN 代打电话 (`pstn`)** | `GET /api/pstn/{status,persona,personas,templates,contacts,calls}`、`GET /api/pstn/calls/{by-thread/{thread_id},{call_id}/replay,{call_id}/recording}`、`POST /api/pstn/{persona,personas,personas/delete,templates,templates/delete,contacts,contacts/delete,bluetooth/pair}`、`POST /api/pstn/calls/{prepare,start,takeover,dtmf,whisper,hangup}` | 与 Web 共享同一套 `/api/pstn/*` 接口（当服务端未启用 PSTN 能力返回 `404` 时 Android 静默降级隐藏） | 已全量接通 PG + MinIO + MQ + `pstn-bridge` + `voice-media` |
 | **控制台 (`console`)** | `GET /api/admin/users`、`GET /api/admin/users/{id}/password`、`POST /api/admin/users/{id}/reset-password`、`GET /api/admin/roles`、`GET/POST/PATCH /api/admin/announcements` | `GET/POST /api/console/{users*,roles*,permissions,apis*,prompts*,mail-accounts*,announcements*,tts/*}`、`GET /api/announcements/active`、`GET /api/console/analytics/overview?days=` | 已全量接通 PG + Redis + TTS 网关 |
 | **应用更新 (`app_updates`)** | `POST /api/updates/android/webhook`、`GET /api/updates/android/{latest,check}`、`GET /api/streams/updates` | `POST /api/app/android-release/webhook`、`GET /api/app/android-release/{latest,events}` | 已全量接通 PG + Redis Streams |
