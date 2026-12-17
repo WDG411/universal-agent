@@ -63,53 +63,36 @@ class LiveKitVoiceTransport(
         private const val AMPLITUDE_NOISE_FLOOR = 0.015f
         private const val VOLUME_EPSILON = 0.001f
         private const val CODE_SESSION_REVOKED = "SESSION_REVOKED"
+        private const val SESSION_START_RETRY_INTERVAL_MS = 1_500L
+        private const val SESSION_START_MAX_RETRIES = 4
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val closedByUser = AtomicBoolean(true)
+    private val sessionReadyReceived = AtomicBoolean(false)
     private val turnGate = VoiceTurnGate()
 
     private val lifecycleLock = Any()
     private val roomRef = AtomicReference<Room?>(null)
     private val pendingCleanupJob = AtomicReference<Job?>(null)
 
-    @Volatile
-    private var eventCallback: ((VoiceTransportEvent) -> Unit)? = null
-
-    @Volatile
-    private var lastThreadId: String? = null
-
-    @Volatile
-    private var lastPrefs: AppPreferences? = null
-
-    @Volatile
-    private var isMuted: Boolean = false
-
-    @Volatile
-    private var localSpeaking: Boolean = false
-
-    @Volatile
-    private var remoteSpeaking: Boolean = false
-
-    @Volatile
-    private var desiredAudioRoute: AudioRoute = AudioRoute.SPEAKER
-
-    @Volatile
-    private var remoteAudioVolume: Float = 1.0f
-
-    @Volatile
-    private var lastLocalAmplitude: Float = 0f
-
-    @Volatile
-    private var smoothedLocalAmplitude: Float = 0f
-
-    @Volatile
-    private var lastAmplitudeEmitMs: Long = 0L
+    @Volatile private var eventCallback: ((VoiceTransportEvent) -> Unit)? = null
+    @Volatile private var lastThreadId: String? = null
+    @Volatile private var lastPrefs: AppPreferences? = null
+    @Volatile private var isMuted: Boolean = false
+    @Volatile private var localSpeaking: Boolean = false
+    @Volatile private var remoteSpeaking: Boolean = false
+    @Volatile private var desiredAudioRoute: AudioRoute = AudioRoute.SPEAKER
+    @Volatile private var remoteAudioVolume: Float = 1.0f
+    @Volatile private var lastLocalAmplitude: Float = 0f
+    @Volatile private var smoothedLocalAmplitude: Float = 0f
+    @Volatile private var lastAmplitudeEmitMs: Long = 0L
 
     private var connectJob: Job? = null
     private var eventsJob: Job? = null
     private var outboundJob: Job? = null
+    private var handshakeJob: Job? = null
     private var outboundChannel: Channel<JsonObject>? = null
     private var localAmplitudeJob: Job? = null
     private var localAmplitudeChannel: Channel<Float>? = null
@@ -161,6 +144,7 @@ class LiveKitVoiceTransport(
     ) {
         closeInternal()
         closedByUser.set(false)
+        sessionReadyReceived.set(false)
         lastThreadId = threadId
         lastPrefs = prefs
         eventCallback = onEvent
@@ -272,6 +256,7 @@ class LiveKitVoiceTransport(
                 }
                 lkRoom.localParticipant.setMicrophoneEnabled(!isMuted)
                 startOutboundSignalingLoop(lkRoom, signalingChannel)
+                startSessionStartHandshake(lkRoom, threadId, prefs)
 
                 eventCallback?.invoke(
                     VoiceTransportEvent.TransportModeChanged(
@@ -294,6 +279,18 @@ class LiveKitVoiceTransport(
         }
     }
 
+    private fun startSessionStartHandshake(lkRoom: Room, threadId: String, prefs: AppPreferences) {
+        handshakeJob?.cancel()
+        val payload = VoiceSignalingCodec.encodeSessionStart(threadId = threadId, prefs = prefs)
+        handshakeJob = scope.launch {
+            for (attempt in 0..SESSION_START_MAX_RETRIES) {
+                if (closedByUser.get() || sessionReadyReceived.get() || lkRoom !== roomRef.get()) break
+                publishJson(payload)
+                if (attempt < SESSION_START_MAX_RETRIES) delay(SESSION_START_RETRY_INTERVAL_MS)
+            }
+        }
+    }
+
     private fun startOutboundSignalingLoop(lkRoom: Room, channel: Channel<JsonObject>) {
         outboundJob?.cancel()
         outboundJob = scope.launch {
@@ -311,7 +308,9 @@ class LiveKitVoiceTransport(
                 if (failure != null) {
                     if (failure is CancellationException) throw failure
                     Log.w(TAG, "Failed to publish LiveKit signaling payload: ${failure.message}", failure)
-                    if (!closedByUser.get() && lkRoom === roomRef.get()) {
+                    val isInitialHandshake = !sessionReadyReceived.get() &&
+                        payload["type"]?.toString() == "\"session_start\""
+                    if (!isInitialHandshake && !closedByUser.get() && lkRoom === roomRef.get()) {
                         eventCallback?.invoke(
                             VoiceTransportEvent.Error(
                                 failure.message?.takeIf { it.isNotBlank() } ?: "发送语音信令失败",
@@ -393,6 +392,9 @@ class LiveKitVoiceTransport(
         ) ?: return
 
         if (msg is VoiceSignalingMessage.SessionReady) {
+            sessionReadyReceived.set(true)
+            handshakeJob?.cancel()
+            handshakeJob = null
             if (turnGate.onTurnStart(msg.turnId) && localSpeaking) {
                 localSpeaking = false
                 eventCallback?.invoke(VoiceTransportEvent.LocalAudioState(speaking = false, amplitude = 0f))
@@ -606,6 +608,9 @@ class LiveKitVoiceTransport(
 
     private fun closeInternal() = synchronized(lifecycleLock) {
         closedByUser.set(true)
+        sessionReadyReceived.set(false)
+        handshakeJob?.cancel()
+        handshakeJob = null
         localAmplitudeChannel?.close()
         localAmplitudeChannel = null
         localAmplitudeJob?.cancel()
