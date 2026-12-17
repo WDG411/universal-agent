@@ -289,7 +289,9 @@ jobs:
           TITLE="Server & Web Build (${SHORT_SHA})"
           NOTES="Cloud-built release from commit \`${TARGET_SHA}\` (run #${GITHUB_RUN_NUMBER})."
           if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
-            gh api -X PATCH "repos/${REPO}/git/refs/tags/${TAG}" -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
+            gh api -X PATCH "repos/${REPO}/git/refs/tags/${TAG}" -f sha="${TARGET_SHA}" -F force=true >/dev/null 2>&1 \
+              || gh api -X PATCH "repos/${REPO}/git/refs/tags/${TAG}" -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 \
+              || true
             gh release edit "${TAG}" --repo "${REPO}" --title "${TITLE}" --notes "${NOTES}" --target "${GITHUB_REF_NAME}"
             gh release upload "${TAG}" --repo "${REPO}" \
               release-assets/agent-react-rust-linux-x86_64.tar.gz \
@@ -305,3 +307,38 @@ jobs:
               --notes "${NOTES}" \
               --target "${GITHUB_REF_NAME}"
           fi
+
+      - name: Notify G15 deploy webhook (after release ready)
+        env:
+          RELAY_TOKEN: ${{ secrets.DEPLOY_SECRET }}
+          TARGET_BRANCH: ${{ needs.sync-from-gitee.outputs.branch || github.ref_name }}
+          TARGET_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
+        run: |
+          if [ "${TARGET_BRANCH}" != "main" ]; then
+            echo "Non-main branch (${TARGET_BRANCH}); skipping G15 deploy webhook."
+            exit 0
+          fi
+          if [ -z "${RELAY_TOKEN}" ]; then
+            echo "DEPLOY_SECRET not configured; skipping G15 deploy webhook."
+            exit 0
+          fi
+          export RECEIVED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          export DELIVERY_ID="gha-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          PAYLOAD=$(python3 - <<'PY'
+          import json, os
+          print(json.dumps({
+              "repo": "WDG411/agent-react",
+              "ref": "refs/heads/main",
+              "sha": os.environ["TARGET_SHA"],
+              "delivery_id": os.environ["DELIVERY_ID"],
+              "received_at": os.environ["RECEIVED_AT"],
+          }))
+          PY
+          )
+          WEBHOOK_URL="https://ci-hook.wdg.ccwu.cc/hooks/server-release-ready"
+          echo "Notifying ${WEBHOOK_URL} for sha=${TARGET_SHA} ..."
+          curl -fsS --max-time 15 --retry 2 --retry-delay 3 -X POST "${WEBHOOK_URL}" \
+            -H "Content-Type: application/json" \
+            -H "X-Deploy-Relay-Token: ${RELAY_TOKEN}" \
+            -d "${PAYLOAD}"
+          echo ""
