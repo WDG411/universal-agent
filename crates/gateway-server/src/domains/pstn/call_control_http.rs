@@ -55,7 +55,8 @@ impl GatewayApp {
             Err((c, code, msg)) => return HttpResponse::error(c, code, &msg),
         };
         let active = json.get_bool("active").unwrap_or(true);
-        let body = format!(r#"{{"active":{}}}"#, active);
+        let release_sco = json.get_bool("release_sco").unwrap_or(true);
+        let body = format!(r#"{{"active":{},"release_sco":{}}}"#, active, release_sco);
         let resp = self
             .pstn_client()
             .proxy_bridge_action("/v1/calls/takeover", &body)
@@ -143,6 +144,23 @@ impl GatewayApp {
             }
         }
         resp
+    }
+
+    pub(crate) async fn handle_voice_transcribe(&self, req: &HttpRequest) -> HttpResponse {
+        if let Err(resp) = self.authenticate(req).await {
+            return resp;
+        }
+        if req.body.trim().is_empty() {
+            return HttpResponse::error(400, "EMPTY_BODY", "音频数据不能为空");
+        }
+        if req.body.len() > 2 * 1024 * 1024 {
+            return HttpResponse::error(413, "AUDIO_TOO_LARGE", "单次语音输入不能超过 30 秒");
+        }
+        match self.pstn_client().transcribe_pcm_16k(&req.body).await {
+            Ok(r) if r.is_success() => HttpResponse::json(200, r.text_lossy()),
+            Ok(r) => HttpResponse::error(r.status.max(400), "ASR_TRANSCRIBE_FAILED", &r.text_lossy()),
+            Err(e) => HttpResponse::error(503, "VOICE_MEDIA_UNAVAILABLE", &e),
+        }
     }
 
     pub(super) async fn handle_pstn_call_hangup(&self, req: &HttpRequest) -> HttpResponse {

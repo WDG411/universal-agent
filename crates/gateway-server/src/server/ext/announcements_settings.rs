@@ -368,12 +368,13 @@ impl GatewayApp {
             match updates_pg::upsert_release(pg, &input).await {
                 Ok(rel) => {
                     let payload = format!(
-                        r#"{{"version":{},"version_code":{},"download_url":{},"sha256":{},"mandatory":{}}}"#,
+                        r#"{{"version":{},"version_code":{},"download_url":{},"sha256":{},"mandatory":{},"published_at":{}}}"#,
                         json_string(&rel.version),
                         rel.version_code,
                         json_string(&rel.download_url),
-                        json_opt_string(rel.sha256.as_deref()),
+                        json_string(rel.sha256.as_deref().unwrap_or("")),
                         rel.mandatory,
+                        json_string(&format_unix_iso(rel.published_at)),
                     );
                     let _ = self.streams.publish(
                         crate::streams::EventStreamHub::STREAM_SYSTEM_UPDATES,
@@ -412,10 +413,10 @@ impl GatewayApp {
                                 json_string(&rel.version),
                                 rel.version_code,
                                 json_string(&rel.download_url),
-                                json_opt_string(rel.sha256.as_deref()),
+                                json_string(rel.sha256.as_deref().unwrap_or("")),
                                 json_string(&rel.release_notes),
                                 rel.mandatory,
-                                rel.published_at,
+                                json_string(&format_unix_iso(rel.published_at)),
                             ),
                         ),
                         None => HttpResponse::error(
@@ -435,10 +436,10 @@ impl GatewayApp {
                         json_string(&rel.version),
                         rel.version_code,
                         json_string(&rel.download_url),
-                        json_opt_string(rel.sha256.as_deref()),
+                        json_string(rel.sha256.as_deref().unwrap_or("")),
                         json_string(&rel.release_notes),
                         rel.mandatory,
-                        rel.published_at,
+                        json_string(&format_unix_iso(rel.published_at)),
                     ),
                 ),
                 Ok(None) => {

@@ -517,7 +517,7 @@ async fn handle_http_connection(
     let mut reader = BufReader::new(read_half);
 
     const MAX_HEADER_LINES: usize = 64;
-    const MAX_HTTP_BODY_BYTES: usize = 1024 * 1024;
+    const MAX_HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
     const HTTP_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
     let mut req_line = String::new();
@@ -688,6 +688,18 @@ async fn handle_http_connection(
                 }
             }
         }
+        ("POST", "/v1/asr/transcribe") => {
+            if internal_secret.is_empty()
+                || !constant_time_eq(auth_header.as_bytes(), internal_secret.as_bytes())
+            {
+                (
+                    "HTTP/1.1 401 Unauthorized",
+                    "{\"status\":\"unauthorized\"}".to_string(),
+                )
+            } else {
+                handle_asr_transcribe(&engine, &body).await
+            }
+        }
         _ => (
             "HTTP/1.1 404 Not Found",
             String::from("{\"status\":\"not_found\"}"),
@@ -706,6 +718,128 @@ async fn handle_http_connection(
         .map_err(|e| e.to_string())?;
     write_half.flush().await.map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct TranscribeRequest {
+    #[serde(default)]
+    pcm_16k_base64: String,
+    #[serde(default)]
+    audio_base64: String,
+}
+
+fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return Err("invalid base64 character".to_string()),
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn decode_pcm16le_16k(raw: &[u8]) -> Result<Vec<i16>, String> {
+    // Strip standard 44-byte RIFF/WAVE header if caller uploaded a WAV container.
+    let pcm_bytes = if raw.len() > 44 && &raw[0..4] == b"RIFF" && &raw[8..12] == b"WAVE" {
+        &raw[44..]
+    } else {
+        raw
+    };
+    if pcm_bytes.len() < 320 {
+        return Err("音频过短，请再说一次".to_string());
+    }
+    let usable = pcm_bytes.len() & !1usize;
+    let mut samples = Vec::with_capacity(usable / 2);
+    for chunk in pcm_bytes[..usable].chunks_exact(2) {
+        samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+    Ok(samples)
+}
+
+async fn handle_asr_transcribe(engine: &VoiceEngine, body: &[u8]) -> (&'static str, String) {
+    let req = match serde_json::from_slice::<TranscribeRequest>(body) {
+        Ok(r) => r,
+        Err(err) => {
+            return (
+                "HTTP/1.1 400 Bad Request",
+                serde_json::json!({ "status": "invalid", "error": err.to_string() }).to_string(),
+            );
+        }
+    };
+    let b64 = if !req.pcm_16k_base64.trim().is_empty() {
+        req.pcm_16k_base64.trim()
+    } else {
+        req.audio_base64.trim()
+    };
+    if b64.is_empty() {
+        return (
+            "HTTP/1.1 400 Bad Request",
+            serde_json::json!({ "status": "invalid", "error": "pcm_16k_base64 is required" })
+                .to_string(),
+        );
+    }
+    let raw = match decode_base64_bytes(b64) {
+        Ok(b) => b,
+        Err(err) => {
+            return (
+                "HTTP/1.1 400 Bad Request",
+                serde_json::json!({ "status": "invalid", "error": err }).to_string(),
+            );
+        }
+    };
+    let samples = match decode_pcm16le_16k(&raw) {
+        Ok(s) => s,
+        Err(err) => {
+            return (
+                "HTTP/1.1 400 Bad Request",
+                serde_json::json!({ "status": "invalid", "error": err }).to_string(),
+            );
+        }
+    };
+    let duration_ms = (samples.len() as u64).saturating_mul(1000) / 16_000;
+    let Some(offline_asr) = engine.asr_factory().offline_asr.clone() else {
+        return (
+            "HTTP/1.1 503 Service Unavailable",
+            serde_json::json!({ "status": "unavailable", "error": "SenseVoice ASR 未就绪" })
+                .to_string(),
+        );
+    };
+    let t0 = std::time::Instant::now();
+    match tokio::task::spawn_blocking(move || offline_asr.transcribe_pcm_16k(&samples)).await {
+        Ok(Ok(res)) => (
+            "HTTP/1.1 200 OK",
+            serde_json::json!({
+                "text": res.text.trim(),
+                "lang": res.lang,
+                "emotion": res.emotion,
+                "duration_ms": duration_ms,
+                "asr_ms": t0.elapsed().as_millis() as u64,
+            })
+            .to_string(),
+        ),
+        Ok(Err(err)) => (
+            "HTTP/1.1 500 Internal Server Error",
+            serde_json::json!({ "status": "error", "error": err }).to_string(),
+        ),
+        Err(err) => (
+            "HTTP/1.1 500 Internal Server Error",
+            serde_json::json!({ "status": "error", "error": err.to_string() }).to_string(),
+        ),
+    }
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

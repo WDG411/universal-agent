@@ -258,6 +258,7 @@ impl GatewayApp {
             ("POST", "/api/voice/delete") => self.handle_voice_delete(req).await,
             ("GET", "/api/voice/config") => self.handle_android_voice_config_real(req).await,
             ("POST", "/api/voice/preview") => self.handle_voice_preview(req).await,
+            ("POST", "/api/voice/transcribe") => self.handle_voice_transcribe(req).await,
             ("POST", "/api/voice/barge-in")
             | ("POST", "/api/voice/enroll")
             | ("POST", "/api/voice/import-onnx")

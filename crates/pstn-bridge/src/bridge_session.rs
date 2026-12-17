@@ -173,16 +173,22 @@ impl BridgeCallManager {
         Ok(snap)
     }
 
-    pub async fn set_takeover(&self, active: bool) -> Result<(), String> {
-        self.apply_takeover_internal(active, true).await
+    pub async fn set_takeover(&self, active: bool, release_sco: bool) -> Result<(), String> {
+        self.apply_takeover_internal(active, true, release_sco).await
     }
 
     async fn apply_takeover_internal(
         &self,
         active: bool,
         broadcast_control_cmd: bool,
+        release_sco: bool,
     ) -> Result<(), String> {
-        self.driver.set_audio_takeover(active).await?;
+        // In remote/spare-phone mode (`release_sco = false`), keep Bluetooth SCO attached so the
+        // remote controller's LiveKit mic feeds `user_q` directly into the call downlink without
+        // disconnecting/re-negotiating HFP SCO. When leaving takeover (`active = false`), always
+        // ensure SCO is not held released.
+        let should_release_sco = active && release_sco;
+        self.driver.set_audio_takeover(should_release_sco).await?;
         let (room_opt, seq, meta, dur_ms) = {
             let mut g = self.active.lock().unwrap_or_else(|e| e.into_inner());
             let Some(ref mut c) = *g else {
@@ -204,7 +210,12 @@ impl BridgeCallManager {
             if broadcast_control_cmd {
                 publish_json_packet(
                     &room,
-                    serde_json::json!({ "type": "human_takeover", "active": active }).to_string(),
+                    serde_json::json!({
+                        "type": "human_takeover",
+                        "active": active,
+                        "release_sco": release_sco
+                    })
+                    .to_string(),
                 )
                 .await;
             }
@@ -566,7 +577,13 @@ impl BridgeCallManager {
             }
             "human_takeover" => {
                 if let Some(active) = v.get("active").and_then(|a| a.as_bool()) {
-                    let _ = self.apply_takeover_internal(active, false).await;
+                    let release_sco = v
+                        .get("release_sco")
+                        .and_then(|r| r.as_bool())
+                        .unwrap_or(true);
+                    let _ = self
+                        .apply_takeover_internal(active, false, release_sco)
+                        .await;
                 }
             }
             "hangup_call" => {

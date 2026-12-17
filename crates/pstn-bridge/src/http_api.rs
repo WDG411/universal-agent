@@ -45,6 +45,12 @@ fn default_pair_duration() -> u32 {
 #[derive(Debug, Deserialize)]
 pub struct TakeoverRequest {
     pub active: bool,
+    /// When `true` (default, same-phone HFP mode), releases Bluetooth SCO back to the Android
+    /// handset during takeover. When `false` (remote/spare-phone mode), keeps Bluetooth SCO
+    /// continuously attached so the remote LiveKit `user-*` microphone streams straight into
+    /// the call without any Bluetooth reconnection.
+    #[serde(default = "default_true")]
+    pub release_sco: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -176,9 +182,15 @@ async fn handle_takeover(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     verify_secret(&headers, &st.internal_secret)?;
     st.manager
-        .set_takeover(req.active)
+        .set_takeover(req.active, req.release_sco)
         .await
-        .map(|_| Json(serde_json::json!({ "ok": true, "human_takeover": req.active })))
+        .map(|_| {
+            Json(serde_json::json!({
+                "ok": true,
+                "human_takeover": req.active,
+                "release_sco": req.release_sco
+            }))
+        })
         .map_err(|msg| {
             (
                 StatusCode::BAD_REQUEST,

@@ -98,6 +98,23 @@ impl<'a> PstnInternalClient<'a> {
         .await
     }
 
+    pub(crate) async fn transcribe_pcm_16k(
+        &self,
+        body: &str,
+    ) -> Result<InternalHttpResponse, String> {
+        let url = format!("{}/v1/asr/transcribe", self.voice_media_base);
+        internal_http::post_bytes(
+            &url,
+            &[
+                ("Content-Type", "application/json"),
+                ("X-Internal-Secret", self.internal_secret),
+            ],
+            body.as_bytes(),
+            Duration::from_secs(10),
+        )
+        .await
+    }
+
     pub(crate) async fn leave_voice_media(&self, room_name: &str) {
         if room_name.trim().is_empty() {
             return;
