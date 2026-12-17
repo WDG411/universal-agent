@@ -144,8 +144,27 @@ data class PstnCallRecord(
     @SerialName("human_takeover_used") val humanTakeoverUsed: Boolean = false,
     @SerialName("turn_count") val turnCount: Int = 0,
     @SerialName("duration_ms") val durationMs: Long = 0L,
+    @SerialName("recording_status") val recordingStatus: String = "none",
+    @SerialName("recording_duration_ms") val recordingDurationMs: Long = 0L,
+    @SerialName("recording_size_bytes") val recordingSizeBytes: Long = 0L,
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("ended_at") val endedAt: String? = null,
+)
+
+@Serializable
+data class PstnCallReplayEvent(
+    val seq: Long = 0L,
+    @SerialName("event_type") val eventType: String = "",
+    val speaker: String = "system",
+    val content: String = "",
+    @SerialName("offset_ms") val offsetMs: Long = 0L,
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class PstnCallReplayResponse(
+    val call: PstnCallRecord = PstnCallRecord(),
+    val events: List<PstnCallReplayEvent> = emptyList(),
 )
 
 @Serializable

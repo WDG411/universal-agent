@@ -5,6 +5,7 @@ import com.agentreact.android.core.network.PstnBluetoothPairRequest
 import com.agentreact.android.core.network.PstnCallPrepareRequest
 import com.agentreact.android.core.network.PstnCallProposalResponse
 import com.agentreact.android.core.network.PstnCallRecord
+import com.agentreact.android.core.network.PstnCallReplayResponse
 import com.agentreact.android.core.network.PstnCallStartRequest
 import com.agentreact.android.core.network.PstnCallStartResponse
 import com.agentreact.android.core.network.PstnCallTemplate
@@ -154,6 +155,29 @@ class PstnCallRepository(
     } catch (err: IOException) {
         if (err.message.orEmpty().contains("HTTP 404")) emptyList()
         else throw IOException(extractErrorMessage(err), err)
+    }
+
+    suspend fun fetchCallByThread(threadId: String): PstnCallRecord? = try {
+        val clean = threadId.trim()
+        if (clean.isEmpty()) null else transport.getJson<PstnCallRecord>("/pstn/calls/by-thread/$clean")
+    } catch (err: IOException) {
+        if (err.message.orEmpty().contains("HTTP 404")) null
+        else throw IOException(extractErrorMessage(err), err)
+    }
+
+    suspend fun fetchCallReplay(callId: String): PstnCallReplayResponse = try {
+        transport.getJson<PstnCallReplayResponse>("/pstn/calls/${callId.trim()}/replay")
+    } catch (err: IOException) {
+        throw IOException(extractErrorMessage(err), err)
+    }
+
+    suspend fun downloadCallRecording(callId: String): Pair<ByteArray, String> = try {
+        transport.getBytes(
+            path = "/pstn/calls/${callId.trim()}/recording",
+            defaultMediaType = "audio/mp4",
+        )
+    } catch (err: IOException) {
+        throw IOException(extractErrorMessage(err), err)
     }
 
     suspend fun setBluetoothPairable(

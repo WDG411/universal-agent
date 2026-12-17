@@ -401,62 +401,76 @@ internal fun PstnRecentCallsSection(
                             border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(FlInnerShape)
-                                .clickable {
-                                    onSelectForRedial(call)
-                                    expanded = false
-                                },
+                                .clip(FlInnerShape),
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = statusTag,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (call.status == "failed") {
-                                                MaterialTheme.colorScheme.error
-                                            } else {
-                                                MaterialTheme.colorScheme.primary
-                                            },
-                                        )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onSelectForRedial(call)
+                                            expanded = false
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = statusTag,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (call.status == "failed") {
+                                                    MaterialTheme.colorScheme.error
+                                                } else {
+                                                    MaterialTheme.colorScheme.primary
+                                                },
+                                            )
+                                        }
+                                        if (call.objective.isNotBlank()) {
+                                            Text(
+                                                text = call.objective,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
-                                    if (call.objective.isNotBlank()) {
-                                        Text(
-                                            text = call.objective,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                    IconButton(
+                                        onClick = {
+                                            onSelectForRedial(call)
+                                            expanded = false
+                                        },
+                                        modifier = Modifier.size(32.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Replay,
+                                            contentDescription = "带入重拨",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
                                         )
                                     }
                                 }
-                                IconButton(
-                                    onClick = {
-                                        onSelectForRedial(call)
-                                        expanded = false
-                                    },
-                                    modifier = Modifier.size(32.dp),
+                                if (!call.callId.isNullOrBlank() &&
+                                    (call.recordingStatus == "ready" || call.recordingStatus == "processing")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Replay,
-                                        contentDescription = "带入重拨",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
+                                    PstnRecordingMiniPlayer(
+                                        call = call,
+                                        compact = true,
                                     )
                                 }
                             }

@@ -1,5 +1,7 @@
 package com.agentreact.android.voice
 
+import com.agentreact.android.core.audio.formatPlaybackSpeed
+import com.agentreact.android.core.audio.formatRecordingClock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -115,5 +117,17 @@ class PstnCallStateReducerTest {
         assertTrue(PstnSetupDraft(objective = "放门口鞋柜").hasContent)
         assertTrue(PstnSetupDraft(extraContext = "别按门铃").hasContent)
         assertTrue(PstnSetupDraft(customOpeningLine = "你好").hasContent)
+    }
+
+    @Test
+    fun formatsRecordingClockAndPlaybackSpeedCleanly() {
+        assertEquals("00:00", formatRecordingClock(0L))
+        assertEquals("00:00", formatRecordingClock(-500L))
+        assertEquals("00:05", formatRecordingClock(5_200L))
+        assertEquals("01:42", formatRecordingClock(102_900L))
+        assertEquals("1.0x", formatPlaybackSpeed(1.0f))
+        assertEquals("1.25x", formatPlaybackSpeed(1.25f))
+        assertEquals("1.5x", formatPlaybackSpeed(1.5f))
+        assertEquals("2.0x", formatPlaybackSpeed(2.0f))
     }
 }

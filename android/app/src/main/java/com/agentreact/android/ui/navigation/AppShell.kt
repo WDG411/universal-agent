@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.core.content.ContextCompat
+import com.agentreact.android.core.audio.LocalPstnPlayback
 import com.agentreact.android.core.network.ThemeMode
 import com.agentreact.android.ui.chat.ChatIntent
 import com.agentreact.android.ui.theme.AgentVoiceTheme
@@ -39,6 +40,7 @@ import com.agentreact.android.ui.theme.LocalAppFeedback
 import com.agentreact.android.ui.theme.LocalOnToggleTheme
 import com.agentreact.android.ui.theme.LocalSemanticColors
 import com.agentreact.android.ui.theme.rememberAppFeedbackController
+import com.agentreact.android.ui.voice.PstnCallReplaySheet
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
@@ -215,9 +217,23 @@ fun AppShell(viewModel: AppShellViewModel) {
             viewModel.updateTheme(mode = if (isDarkNow) ThemeMode.LIGHT else ThemeMode.DARK)
         }
         val appFeedback = rememberAppFeedbackController()
+        val pstnPlaybackState by viewModel.pstnRecordingController.playback.collectAsState()
+        LaunchedEffect(pstnPlaybackState.error) {
+            val err = pstnPlaybackState.error?.trim()
+            if (!err.isNullOrEmpty()) {
+                appFeedback.showError(err)
+                viewModel.pstnRecordingController.clearError()
+            }
+        }
+        LaunchedEffect(callActive, pstnOverlayVisible) {
+            if (callActive || pstnOverlayVisible) {
+                viewModel.pstnRecordingController.pause()
+            }
+        }
         CompositionLocalProvider(
             LocalOnToggleTheme provides toggleTheme,
             LocalAppFeedback provides appFeedback,
+            LocalPstnPlayback provides viewModel.pstnRecordingController,
         ) {
         if (!isLoggedIn) {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -363,6 +379,8 @@ fun AppShell(viewModel: AppShellViewModel) {
                     prefs = prefs,
                 )
             }
+
+            PstnCallReplaySheet(controller = viewModel.pstnRecordingController)
 
             AppSnackbarHost(
                 controller = appFeedback,

@@ -480,10 +480,18 @@ fun ChatWorkspaceScreen(
                                     val msg = item.message
                                     when (item.kind) {
                                         ChatMessageRenderKind.PSTN_KICKOFF_CARD -> {
-                                            PstnCallEventCard(message = msg, isArchive = false)
+                                            PstnCallEventCard(
+                                                message = msg,
+                                                isArchive = false,
+                                                threadId = chatState.activeThreadId,
+                                            )
                                         }
                                         ChatMessageRenderKind.PSTN_ARCHIVE_CARD -> {
-                                            PstnCallEventCard(message = msg, isArchive = true)
+                                            PstnCallEventCard(
+                                                message = msg,
+                                                isArchive = true,
+                                                threadId = chatState.activeThreadId,
+                                            )
                                         }
                                         ChatMessageRenderKind.PSTN_REMOTE_SPEECH -> {
                                             PstnRemoteMessageBubble(

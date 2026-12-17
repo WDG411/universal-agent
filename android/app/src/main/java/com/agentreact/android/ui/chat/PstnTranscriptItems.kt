@@ -29,6 +29,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,17 +42,29 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.agentreact.android.core.audio.LocalPstnPlayback
 import com.agentreact.android.core.network.ThreadMessageItem
 import com.agentreact.android.ui.theme.FlInnerShape
+import com.agentreact.android.ui.voice.PstnRecordingMiniPlayer
 
 /**
- * 代打电话起呼单与归档摘要系统卡片（居中通栏，不按聊天气泡渲染）。
+ * 代打电话起呼单与归档摘要系统卡片（居中通栏，不按聊天气泡渲染；归档卡片自动挂载通话录音迷你播放器与时间轴回放入口）。
  */
 @Composable
 internal fun PstnCallEventCard(
     message: ThreadMessageItem,
     isArchive: Boolean,
+    threadId: String? = null,
 ) {
+    val playbackController = LocalPstnPlayback.current
+    val callsByThread = playbackController?.callsByThread?.collectAsState()?.value.orEmpty()
+    val linkedCall = if (isArchive && !threadId.isNullOrBlank()) callsByThread[threadId] else null
+
+    LaunchedEffect(isArchive, threadId, playbackController) {
+        if (isArchive && !threadId.isNullOrBlank() && playbackController != null) {
+            playbackController.ensureCallForThread(threadId)
+        }
+    }
     val bodyLines = remember(message.content) {
         message.content
             .lineSequence()
@@ -107,6 +121,10 @@ internal fun PstnCallEventCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+            if (isArchive && linkedCall != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                PstnRecordingMiniPlayer(call = linkedCall)
             }
         }
     }

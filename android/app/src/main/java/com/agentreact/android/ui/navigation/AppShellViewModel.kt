@@ -33,6 +33,7 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
     val prefs: StateFlow<AppPreferences> = container.prefs
     val mediaRepository = container.deviceMediaRepository
     val contactsRepository = container.deviceContactsRepository
+    val pstnRecordingController = container.pstnRecordingController
 
     val chatViewModel = ChatViewModel(
         chatRepository = container.chatRepository,
@@ -66,6 +67,7 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
             chatViewModel.onIntent(ChatIntent.RefreshThreads)
             if (!threadId.isNullOrBlank()) {
                 chatViewModel.onIntent(ChatIntent.SelectThread(threadId))
+                pstnRecordingController.ensureCallForThread(threadId, forceRefresh = true)
             } else {
                 chatViewModel.onIntent(ChatIntent.ReloadActiveThread)
             }
@@ -90,6 +92,7 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
         },
         onSessionCleared = {
             voicePreviewController.stop()
+            pstnRecordingController.clearSessionCaches()
             callController.hangUp()
             pstnCoordinator.closeSetupSheet(clearDraft = true)
             updateCoordinator.cancelAll()
@@ -247,6 +250,7 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         voicePreviewController.release()
+        pstnRecordingController.release()
         updateCoordinator.cancelAll()
         chatViewModel.clearAll()
         callController.release()

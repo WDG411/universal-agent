@@ -1,6 +1,7 @@
 package com.agentreact.android.di
 
 import android.app.Application
+import com.agentreact.android.core.audio.PstnRecordingPlayerController
 import com.agentreact.android.core.audio.VoicePreviewPlayer
 import com.agentreact.android.core.contacts.DeviceContactsRepository
 import com.agentreact.android.core.media.DeviceMediaRepository
@@ -94,6 +95,11 @@ class AppContainer(
     val pstnCallRepository = PstnCallRepository(httpTransport)
     val appUpdater = AppUpdater(application)
     val previewPlayer = VoicePreviewPlayer(application)
+    val pstnRecordingController = PstnRecordingPlayerController(
+        context = application.applicationContext,
+        repository = pstnCallRepository,
+        scope = appScope,
+    )
 
     private val voiceTransport = LiveKitVoiceTransport(
         appContext = application.applicationContext,

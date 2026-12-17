@@ -405,6 +405,22 @@ class AuthorizedHttpTransport(
         json.decodeFromString(raw)
     }
 
+    suspend fun getBytes(
+        path: String,
+        defaultMediaType: String = "application/octet-stream",
+    ): Pair<ByteArray, String> = executeAuthorizedCancellable(
+        buildRequest = { buildAuthorizedGetRequest(path) },
+    ) { resp ->
+        if (!resp.isSuccessful) {
+            val raw = resp.body?.string().orEmpty().take(200)
+            throw IOException("HTTP ${resp.code}: $raw")
+        }
+        val bytes = resp.body?.bytes() ?: throw IOException("未返回二进制数据")
+        if (bytes.isEmpty()) throw IOException("返回内容为空")
+        val mediaType = resp.header("Content-Type") ?: defaultMediaType
+        bytes to mediaType
+    }
+
     suspend fun <Req> postForBytes(
         path: String,
         body: Req,
