@@ -28,12 +28,15 @@ fn format_template_json(t: &PstnCallTemplate) -> String {
 
 fn format_contact_json(c: &PstnContact) -> String {
     format!(
-        r#"{{"id":{},"display_name":{},"phone_number":{},"relationship":{},"preferred_persona_id":{},"notes":{},"call_count":{},"last_called_at":{},"updated_at":{}}}"#,
+        r#"{{"id":{},"display_name":{},"phone_number":{},"nickname":{},"relationship":{},"preferred_persona_id":{},"profile_background":{},"communication_tips":{},"notes":{},"call_count":{},"last_called_at":{},"updated_at":{}}}"#,
         json_string(&c.id),
         json_string(&c.display_name),
         json_string(&c.phone_number),
+        json_string(&c.nickname),
         json_string(&c.relationship),
         json_opt_string(c.preferred_persona_id.as_deref()),
+        json_string(&c.profile_background),
+        json_string(&c.communication_tips),
         json_string(&c.notes),
         c.call_count,
         json_opt_string(c.last_called_at.as_deref()),
@@ -244,12 +247,15 @@ impl GatewayApp {
                 .map(ToString::to_string),
             display_name: json.get_str("display_name").unwrap_or("").to_string(),
             phone_number,
+            nickname: json.get_str("nickname").unwrap_or("").to_string(),
             relationship: json.get_str("relationship").unwrap_or("").to_string(),
             preferred_persona_id: json
                 .get_str("preferred_persona_id")
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string),
+            profile_background: json.get_str("profile_background").unwrap_or("").to_string(),
+            communication_tips: json.get_str("communication_tips").unwrap_or("").to_string(),
             notes: json.get_str("notes").unwrap_or("").to_string(),
         };
         match save_contact(pg, uid, &input).await {

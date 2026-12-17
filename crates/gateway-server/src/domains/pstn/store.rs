@@ -119,6 +119,9 @@ const PSTN_DDL_STATEMENTS: &[&str] = &[
     "ALTER TABLE conversation.pstn_calls ADD COLUMN IF NOT EXISTS recording_mime varchar(64) NOT NULL DEFAULT ''",
     "ALTER TABLE conversation.pstn_calls ADD COLUMN IF NOT EXISTS recording_duration_ms bigint NOT NULL DEFAULT 0",
     "ALTER TABLE conversation.pstn_calls ADD COLUMN IF NOT EXISTS recording_size_bytes bigint NOT NULL DEFAULT 0",
+    "ALTER TABLE identity.pstn_contacts ADD COLUMN IF NOT EXISTS nickname varchar(64) NOT NULL DEFAULT ''",
+    "ALTER TABLE identity.pstn_contacts ADD COLUMN IF NOT EXISTS profile_background text NOT NULL DEFAULT ''",
+    "ALTER TABLE identity.pstn_contacts ADD COLUMN IF NOT EXISTS communication_tips text NOT NULL DEFAULT ''",
 ];
 
 #[derive(Debug, Clone, Default)]

@@ -86,7 +86,7 @@ pub fn merge_whisper_hints_into_prompt(
         .collect::<Vec<_>>()
         .join("\n");
     let section = format!(
-        "[机主实时耳语指示]\n以下内容是机主本人刚刚在后台偷偷发给你的补充指示，请你自然融入本轮第一人称口语回复中直接传达给对方，绝不要透露有人在提醒你：\n{bullets}"
+        "[机主实时耳语指示]\n以下内容是机主本人刚刚在后台偷偷发给你的口头提醒（当前正处于实时语音通话中，绝不要提及“打字、发错字、发消息、有人提醒”）。若内容为简短缩写（例如“8”），请结合当前对话上下文自然理解并口语化表达（例如“八点”），直接融入本轮第一人称语音回复：\n{bullets}"
     );
     Some(match base_prompt {
         Some(base) if !base.trim().is_empty() => format!("{}\n\n{}", base.trim(), section),

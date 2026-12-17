@@ -254,6 +254,7 @@ impl GatewayApp {
                     objective,
                     &extra_context,
                     &persona,
+                    saved_contact.as_ref(),
                 )
                 .await
             }
@@ -468,9 +469,6 @@ impl GatewayApp {
                 }
             }
         );
-        let contact_profile = contact_opt
-            .as_ref()
-            .map(|c| (c.relationship.as_str(), c.notes.as_str()));
         let sys_prompt = assemble_pstn_system_prompt(
             l2_template.as_deref(),
             l1_protocol.as_deref(),
@@ -480,7 +478,7 @@ impl GatewayApp {
             &prop.objective,
             &prop.extra_context,
             &prop.opening_line,
-            contact_profile,
+            contact_opt.as_ref(),
         );
 
         let client = self.pstn_client();

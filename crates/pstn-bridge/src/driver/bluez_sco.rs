@@ -294,7 +294,9 @@ pub fn spawn_sco_call_pump(
             let mut tx_pcm_16k: VecDeque<i16> = VecDeque::with_capacity(9600);
             let mut tx_ring_bytes: VecDeque<u8> = VecDeque::with_capacity(9600);
             let mut rx_accum_16k: Vec<i16> = Vec::with_capacity(640);
-            let mut last_connect_attempt = Instant::now() - Duration::from_secs(2);
+            let mut last_bcc_attempt = Instant::now() - Duration::from_secs(5);
+            let mut bcc_attempts: u8 = 0;
+            let mut was_takeover = false;
             let mut last_silence_tick = Instant::now();
             let mut read_buf = [0u8; 512];
 
@@ -350,13 +352,20 @@ pub fn spawn_sco_call_pump(
                             libc::close(fd);
                         }
                     }
+                    if let Some(ref mut c) = msbc {
+                        c.reset();
+                    }
                     tx_pcm_16k.clear();
                     tx_ring_bytes.clear();
+                    rx_accum_16k.clear();
+                    was_takeover = true;
+                    bcc_attempts = 0;
                     std::thread::sleep(Duration::from_millis(20));
                     continue;
                 }
 
-                // Accept incoming SCO connection initiated by Android AG, or reconnect when active.
+                // Accept incoming SCO connection initiated by Android AG, or request AG to
+                // re-establish eSCO cleanly via AT+BCC when returning from human takeover.
                 if conn_fd.is_none() {
                     unsafe {
                         let mut peer = SockAddrSco {
@@ -385,6 +394,9 @@ pub fn spawn_sco_call_pump(
                             }
                             tx_pcm_16k.clear();
                             tx_ring_bytes.clear();
+                            rx_accum_16k.clear();
+                            was_takeover = false;
+                            bcc_attempts = 0;
                             eprintln!(
                                 "[pstn-bridge] accepted Bluetooth SCO audio link (codec={} mtu={}B)",
                                 codec_label(active_codec),
@@ -393,33 +405,45 @@ pub fn spawn_sco_call_pump(
                             conn_fd = Some(afd);
                         }
                     }
-                    if conn_fd.is_none()
-                        && call_active_flag.load(Ordering::Relaxed)
-                        && last_connect_attempt.elapsed() >= Duration::from_millis(900)
-                    {
-                        last_connect_attempt = Instant::now();
-                        let desired = negotiated_codec.load(Ordering::Relaxed);
-                        let use_codec = if desired == HFP_CODEC_MSBC && msbc.is_some() {
-                            HFP_CODEC_MSBC
-                        } else {
-                            HFP_CODEC_CVSD
-                        };
-                        // Ask AG to re-run +BCS & open eSCO cleanly, and also attempt direct connect.
-                        let _ = at_cmd_tx.try_send("AT+BCC\r".to_string());
-                        if let Some(cfd) = try_connect_sco(local_bdaddr, remote_bdaddr, use_codec) {
-                            active_codec = use_codec;
-                            sco_mtu = query_sco_mtu_bytes(cfd, active_codec);
-                            if let Some(ref mut c) = msbc {
-                                c.reset();
-                            }
-                            tx_pcm_16k.clear();
-                            tx_ring_bytes.clear();
+                    if conn_fd.is_none() && call_active_flag.load(Ordering::Relaxed) {
+                        let should_request_bcc =
+                            was_takeover || last_bcc_attempt.elapsed() >= Duration::from_millis(1500);
+                        if should_request_bcc && bcc_attempts < 4 {
+                            was_takeover = false;
+                            last_bcc_attempt = Instant::now();
+                            bcc_attempts = bcc_attempts.saturating_add(1);
+                            // HFP 1.7 §4.11.3: HF MUST ask AG via AT+BCC so AG runs +BCS codec
+                            // negotiation and initiates eSCO (accepted cleanly above via
+                            // BT_DEFER_SETUP). Never HF-initiate mSBC SCO directly without +BCS
+                            // or Android treats compressed mSBC frames as CVSD PCM (loud static).
                             eprintln!(
-                                "[pstn-bridge] connected outbound Bluetooth SCO link (codec={} mtu={}B)",
-                                codec_label(active_codec),
-                                sco_mtu
+                                "[pstn-bridge] requesting AG to establish SCO via AT+BCC (attempt={})",
+                                bcc_attempts
                             );
-                            conn_fd = Some(cfd);
+                            let _ = at_cmd_tx.try_send("AT+BCC\r".to_string());
+                        } else if bcc_attempts >= 2
+                            && last_bcc_attempt.elapsed() >= Duration::from_millis(1500)
+                        {
+                            // Last-resort outbound fallback ONLY for narrowband CVSD (never mSBC).
+                            let desired = negotiated_codec.load(Ordering::Relaxed);
+                            if desired == HFP_CODEC_CVSD {
+                                last_bcc_attempt = Instant::now();
+                                if let Some(cfd) =
+                                    try_connect_sco(local_bdaddr, remote_bdaddr, HFP_CODEC_CVSD)
+                                {
+                                    active_codec = HFP_CODEC_CVSD;
+                                    sco_mtu = query_sco_mtu_bytes(cfd, active_codec);
+                                    tx_pcm_16k.clear();
+                                    tx_ring_bytes.clear();
+                                    rx_accum_16k.clear();
+                                    bcc_attempts = 0;
+                                    eprintln!(
+                                        "[pstn-bridge] connected outbound Bluetooth SCO fallback (codec=CVSD-8kHz mtu={}B)",
+                                        sco_mtu
+                                    );
+                                    conn_fd = Some(cfd);
+                                }
+                            }
                         }
                     }
                     if conn_fd.is_none() {
@@ -464,6 +488,7 @@ pub fn spawn_sco_call_pump(
                         libc::close(fd);
                     }
                     conn_fd = None;
+                    last_bcc_attempt = Instant::now();
                     continue;
                 }
 

@@ -47,8 +47,11 @@ pub struct PstnContact {
     pub id: String,
     pub display_name: String,
     pub phone_number: String,
+    pub nickname: String,
     pub relationship: String,
     pub preferred_persona_id: Option<String>,
+    pub profile_background: String,
+    pub communication_tips: String,
     pub notes: String,
     pub call_count: i64,
     pub last_called_at: Option<String>,
@@ -60,8 +63,11 @@ pub struct SaveContactInput {
     pub id: Option<String>,
     pub display_name: String,
     pub phone_number: String,
+    pub nickname: String,
     pub relationship: String,
     pub preferred_persona_id: Option<String>,
+    pub profile_background: String,
+    pub communication_tips: String,
     pub notes: String,
 }
 
@@ -83,8 +89,11 @@ fn row_to_contact(r: &PgRow) -> PstnContact {
         id: r.get_str("id"),
         display_name: r.get_str("display_name"),
         phone_number: r.get_str("phone_number"),
+        nickname: r.get_str("nickname"),
         relationship: r.get_str("relationship"),
         preferred_persona_id: r.get("preferred_persona_id").map(ToString::to_string),
+        profile_background: r.get_str("profile_background"),
+        communication_tips: r.get_str("communication_tips"),
         notes: r.get_str("notes"),
         call_count: r.get_i64("call_count").unwrap_or(0),
         last_called_at: r.get("last_called_at").map(ToString::to_string),
@@ -342,9 +351,9 @@ pub async fn list_contacts(pg: &PgClient, user_id: i64) -> Result<Vec<PstnContac
     ensure_pstn_schema(pg).await?;
     let rows = pg
         .query_params(
-            "SELECT id::text AS id, display_name, phone_number, relationship, \
-             preferred_persona_id::text AS preferred_persona_id, notes, \
-             call_count, last_called_at, updated_at \
+            "SELECT id::text AS id, display_name, phone_number, nickname, relationship, \
+             preferred_persona_id::text AS preferred_persona_id, profile_background, \
+             communication_tips, notes, call_count, last_called_at, updated_at \
              FROM identity.pstn_contacts \
              WHERE user_id = $1 \
              ORDER BY last_called_at DESC NULLS LAST, updated_at DESC \
@@ -363,9 +372,9 @@ pub async fn find_contact_by_phone(
     ensure_pstn_schema(pg).await?;
     let rows = pg
         .query_params(
-            "SELECT id::text AS id, display_name, phone_number, relationship, \
-             preferred_persona_id::text AS preferred_persona_id, notes, \
-             call_count, last_called_at, updated_at \
+            "SELECT id::text AS id, display_name, phone_number, nickname, relationship, \
+             preferred_persona_id::text AS preferred_persona_id, profile_background, \
+             communication_tips, notes, call_count, last_called_at, updated_at \
              FROM identity.pstn_contacts \
              WHERE user_id = $1 AND phone_number = $2 \
              LIMIT 1",
@@ -386,7 +395,10 @@ pub async fn save_contact(
     if display_name.is_empty() || phone_number.is_empty() {
         return Err("联系人姓名与电话号码不能为空".to_string());
     }
+    let nickname: String = input.nickname.trim().chars().take(64).collect();
     let relationship: String = input.relationship.trim().chars().take(40).collect();
+    let profile_background: String = input.profile_background.trim().chars().take(2000).collect();
+    let communication_tips: String = input.communication_tips.trim().chars().take(1000).collect();
     let notes: String = input.notes.trim().chars().take(1000).collect();
     let pid = uuid_param(input.preferred_persona_id.as_deref());
     let cid = uuid_param(input.id.as_deref());
@@ -394,17 +406,21 @@ pub async fn save_contact(
     let rows = if !cid.is_empty() {
         pg.query_params(
             "UPDATE identity.pstn_contacts \
-             SET display_name = $1, phone_number = $2, relationship = $3, \
-                 preferred_persona_id = NULLIF($4::text, '')::uuid, notes = $5 \
-             WHERE id = $6::uuid AND user_id = $7 \
-             RETURNING id::text AS id, display_name, phone_number, relationship, \
-                       preferred_persona_id::text AS preferred_persona_id, notes, \
-                       call_count, last_called_at, updated_at",
+             SET display_name = $1, phone_number = $2, nickname = $3, relationship = $4, \
+                 preferred_persona_id = NULLIF($5::text, '')::uuid, profile_background = $6, \
+                 communication_tips = $7, notes = $8 \
+             WHERE id = $9::uuid AND user_id = $10 \
+             RETURNING id::text AS id, display_name, phone_number, nickname, relationship, \
+                       preferred_persona_id::text AS preferred_persona_id, profile_background, \
+                       communication_tips, notes, call_count, last_called_at, updated_at",
             &[
                 &display_name,
                 &phone_number,
+                &nickname,
                 &relationship,
                 &pid,
+                &profile_background,
+                &communication_tips,
                 &notes,
                 &cid,
                 &user_id,
@@ -414,22 +430,28 @@ pub async fn save_contact(
     } else {
         pg.query_params(
             "INSERT INTO identity.pstn_contacts \
-             (user_id, display_name, phone_number, relationship, preferred_persona_id, notes) \
-             VALUES ($1, $2, $3, $4, NULLIF($5::text, '')::uuid, $6) \
+             (user_id, display_name, phone_number, nickname, relationship, preferred_persona_id, profile_background, communication_tips, notes) \
+             VALUES ($1, $2, $3, $4, $5, NULLIF($6::text, '')::uuid, $7, $8, $9) \
              ON CONFLICT (user_id, phone_number) DO UPDATE \
              SET display_name = EXCLUDED.display_name, \
+                 nickname = EXCLUDED.nickname, \
                  relationship = EXCLUDED.relationship, \
                  preferred_persona_id = EXCLUDED.preferred_persona_id, \
+                 profile_background = EXCLUDED.profile_background, \
+                 communication_tips = EXCLUDED.communication_tips, \
                  notes = EXCLUDED.notes \
-             RETURNING id::text AS id, display_name, phone_number, relationship, \
-                       preferred_persona_id::text AS preferred_persona_id, notes, \
-                       call_count, last_called_at, updated_at",
+             RETURNING id::text AS id, display_name, phone_number, nickname, relationship, \
+                       preferred_persona_id::text AS preferred_persona_id, profile_background, \
+                       communication_tips, notes, call_count, last_called_at, updated_at",
             &[
                 &user_id,
                 &display_name,
                 &phone_number,
+                &nickname,
                 &relationship,
                 &pid,
+                &profile_background,
+                &communication_tips,
                 &notes,
             ],
         )

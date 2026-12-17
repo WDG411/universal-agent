@@ -4,7 +4,7 @@
 use crate::auth::Role;
 use crate::conversations::ConversationError;
 use crate::domains::console::http::resolve_system_prompt_value;
-use crate::domains::pstn::summary::is_pstn_ui_card_message;
+use crate::domains::pstn::summary::{is_pstn_ui_card_message, KICKOFF_NOTE_PREFIX};
 use crate::http::{GatewayApp, HttpRequest, HttpResponse};
 use crate::json::parse_json;
 use crate::modules::llm_stream::{
@@ -408,7 +408,14 @@ impl GatewayApp {
                 ctx_messages.push(ai_runtime::context::ContextMessage::new("system", sys_prompt));
             }
         }
-        for m in raw_messages {
+        // Isolate multi-call PSTN threads: when a thread contains prior call kickoff cards,
+        // only feed turns after the most recent kickoff card so earlier calls never bleed in.
+        let history_start_idx = raw_messages
+            .iter()
+            .rposition(|m| m.content.trim_start().starts_with(KICKOFF_NOTE_PREFIX))
+            .map(|idx| idx + 1)
+            .unwrap_or(0);
+        for m in raw_messages.into_iter().skip(history_start_idx) {
             if is_pstn_ui_card_message(&m.content) {
                 continue;
             }

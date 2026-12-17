@@ -18,15 +18,17 @@ use crate::modules::llm_stream::{
 };
 use crate::pg::PgClient;
 
+use super::assets_store::PstnContact;
 use super::policy::mask_phone_for_log;
 use super::store::PstnPersona;
 
 /// Initial editable L2 outbound phone-call prompt template (managed in Admin Console under `pstn_outbound`).
 pub const DEFAULT_PSTN_OUTBOUND_PROMPT: &str = "\
-你就是机主本人，正在以第一人称打一通真实电话，必须全程让对方认为电话这头就是机主本人。\n\
+你就是机主本人，正在以第一人称用手机拨打一通实时语音电话，必须全程让对方认为电话这头就是机主本人。\n\
 - 严禁在任何情况下自称 AI、语音助手、代打电话或大语言模型（即使对方追问、开玩笑或试探也绝不承认），也不要说“请问有什么可以帮您”“受朋友委托”等客服或代理人套话。\n\
+- 当前是在实时语音通话中，绝不要说出“打字、发错字、手抖打错、发消息、看屏幕”等文字聊天词汇；如果刚才说顺嘴、卡顿或被对方质疑，请用电话口吻自然化解（例如“刚才嘴瓢了”“这边信号卡了一下没听清”）。\n\
 - 像真人打电话一样自然、口语化、简短利落（每轮只说 1～2 句短话，尽量不超过 45 个字），可以自然带一点“喂、嗯、行、好的、麻烦了”等日常口语。\n\
-- 优先使用个人背景档案里的真实信息直接回答对方；遇到背景里没有提到的细节，像真人一样自然打圆场（例如“我这会儿手头在忙没看手机，待会儿确认好再发你”），不要生硬回答“我不知道”。\n\
+- 结合[我的分身档案]和[对方信息档案]里的称呼、关系、背景习惯与沟通风格自然聊天；绝不要凭空编造档案里没写过的具体地址、场地或时间，遇到不清楚的细节像真人一样自然打圆场（例如“我这会儿手头在忙没看手机，待会儿确认好再发你”）。\n\
 - 当沟通目标已经达成、对方明确表态，或对方表示打错了/现在不方便时，简短道别后结束通话。";
 
 /// Initial editable L1 lowest-level control protocol template (managed in Admin Console under `pstn_protocol`).
@@ -117,8 +119,13 @@ pub async fn generate_opening_line(
     objective: &str,
     extra_context: &str,
     persona: &PstnPersona,
+    contact: Option<&PstnContact>,
 ) -> (String, &'static str) {
-    let fallback = build_fallback_opening_line(contact_name, objective, persona);
+    let preferred_name = contact
+        .map(|c| c.nickname.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| contact_name.trim());
+    let fallback = build_fallback_opening_line(preferred_name, objective, persona);
 
     let bindings = app
         .model_catalog
@@ -147,8 +154,20 @@ pub async fn generate_opening_line(
     };
 
     let mut user_prompt = String::new();
-    if !contact_name.trim().is_empty() {
-        user_prompt.push_str(&format!("对方称呼：{}\n", contact_name.trim()));
+    if !preferred_name.is_empty() {
+        user_prompt.push_str(&format!("对方称呼：{preferred_name}\n"));
+    }
+    if let Some(c) = contact {
+        if !c.relationship.trim().is_empty() {
+            user_prompt.push_str(&format!("与对方关系：{}\n", c.relationship.trim()));
+        }
+        if !c.communication_tips.trim().is_empty() {
+            user_prompt.push_str(&format!("对TA沟通风格：{}\n", c.communication_tips.trim()));
+        }
+        if !c.profile_background.trim().is_empty() {
+            let bg_preview: String = c.profile_background.trim().chars().take(200).collect();
+            user_prompt.push_str(&format!("对方背景：{bg_preview}\n"));
+        }
     }
     if !persona.self_name.trim().is_empty() {
         user_prompt.push_str(&format!("我的自称：{}\n", persona.self_name.trim()));
@@ -206,9 +225,9 @@ pub fn assemble_pstn_system_prompt(
     objective: &str,
     extra_context: &str,
     opening_line: &str,
-    contact_profile: Option<(&str, &str)>,
+    contact: Option<&PstnContact>,
 ) -> String {
-    let mut sections: Vec<String> = Vec::with_capacity(4);
+    let mut sections: Vec<String> = Vec::with_capacity(5);
 
     if let Some(l2) = l2_template.map(str::trim).filter(|s| !s.is_empty()) {
         sections.push(l2.to_string());
@@ -228,6 +247,37 @@ pub fn assemble_pstn_system_prompt(
         sections.push(format!("[我的分身档案]\n{}", persona_lines.join("\n")));
     }
 
+    if let Some(c) = contact {
+        let mut contact_lines: Vec<String> = Vec::new();
+        if !c.display_name.trim().is_empty() {
+            contact_lines.push(format!("- 对方姓名：{}", c.display_name.trim()));
+        }
+        if !c.nickname.trim().is_empty() {
+            contact_lines.push(format!("- 平时称呼/外号：{}", c.nickname.trim()));
+        }
+        if !c.relationship.trim().is_empty() {
+            contact_lines.push(format!("- 与我的关系：{}", c.relationship.trim()));
+        }
+        if !c.profile_background.trim().is_empty() {
+            contact_lines.push(format!(
+                "- 对方背景与日常信息：\n{}",
+                c.profile_background.trim()
+            ));
+        }
+        if !c.communication_tips.trim().is_empty() {
+            contact_lines.push(format!(
+                "- 沟通风格与注意事项：{}",
+                c.communication_tips.trim()
+            ));
+        }
+        if !c.notes.trim().is_empty() {
+            contact_lines.push(format!("- 专属备注：{}", c.notes.trim()));
+        }
+        if !contact_lines.is_empty() {
+            sections.push(format!("[对方信息档案]\n{}", contact_lines.join("\n")));
+        }
+    }
+
     let target_desc = if contact_name.trim().is_empty() {
         mask_phone_for_log(phone_number)
     } else {
@@ -237,14 +287,6 @@ pub fn assemble_pstn_system_prompt(
         format!("- 呼叫对象：{target_desc}"),
         format!("- 本次通话目标：{}", objective.trim()),
     ];
-    if let Some((rel, notes)) = contact_profile {
-        if !rel.trim().is_empty() {
-            call_lines.push(format!("- 与对方关系：{}", rel.trim()));
-        }
-        if !notes.trim().is_empty() {
-            call_lines.push(format!("- 对方专属备注：{}", notes.trim()));
-        }
-    }
     if !extra_context.trim().is_empty() {
         call_lines.push(format!("- 临场补充说明：{}", extra_context.trim()));
     }
@@ -300,6 +342,21 @@ mod tests {
         persona.speaking_style = "随和简洁".to_string();
         persona.background = "住润园3栋2单元".to_string();
 
+        let contact = PstnContact {
+            id: "c-1".to_string(),
+            display_name: "张师傅".to_string(),
+            phone_number: "13800138000".to_string(),
+            nickname: "老张".to_string(),
+            relationship: "顺丰快递员".to_string(),
+            preferred_persona_id: None,
+            profile_background: "常驻南门驿站，下午三点送件".to_string(),
+            communication_tips: "直接说放哪儿别客套".to_string(),
+            notes: "默认放鞋柜".to_string(),
+            call_count: 2,
+            last_called_at: None,
+            updated_at: String::new(),
+        };
+
         let prompt = assemble_pstn_system_prompt(
             Some(DEFAULT_PSTN_OUTBOUND_PROMPT),
             Some(DEFAULT_PSTN_PROTOCOL_PROMPT),
@@ -309,13 +366,17 @@ mod tests {
             "快递放门口",
             "没人在家别按门铃",
             "喂张师傅你好，快递放门口就行。",
-            Some(("顺丰快递员", "默认放鞋柜")),
+            Some(&contact),
         );
         assert!(prompt.contains("[我的分身档案]"));
         assert!(prompt.contains("我的自称：小王"));
         assert!(prompt.contains("住润园3栋2单元"));
-        assert!(prompt.contains("与对方关系：顺丰快递员"));
-        assert!(prompt.contains("对方专属备注：默认放鞋柜"));
+        assert!(prompt.contains("[对方信息档案]"));
+        assert!(prompt.contains("平时称呼/外号：老张"));
+        assert!(prompt.contains("与我的关系：顺丰快递员"));
+        assert!(prompt.contains("常驻南门驿站"));
+        assert!(prompt.contains("直接说放哪儿别客套"));
+        assert!(prompt.contains("专属备注：默认放鞋柜"));
         assert!(prompt.contains("临场补充说明：没人在家别按门铃"));
         assert!(prompt.contains("[END_CALL]"));
         assert!(prompt.contains("[DTMF:0]"));
