@@ -12,11 +12,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -50,6 +48,7 @@ import com.agentreact.android.core.network.PstnContact
 import com.agentreact.android.core.network.PstnPersona
 import com.agentreact.android.ui.theme.FlInnerShape
 import com.agentreact.android.ui.theme.FlPillShape
+import com.agentreact.android.ui.theme.FlResizableLazyBox
 import com.agentreact.android.ui.theme.FlTagPill
 import com.agentreact.android.ui.theme.FlTonalCard
 
@@ -175,10 +174,13 @@ internal fun PstnContactsPickerCard(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 240.dp),
+            FlResizableLazyBox(
+                minHeight = 140.dp,
+                defaultHeight = 240.dp,
+                maxHeight = 460.dp,
+                showFrame = false,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentPadding = PaddingValues(0.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (filteredSaved.isNotEmpty()) {

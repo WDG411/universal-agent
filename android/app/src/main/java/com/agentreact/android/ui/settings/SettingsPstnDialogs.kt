@@ -7,14 +7,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -55,6 +54,7 @@ import com.agentreact.android.core.network.PstnPersona
 import com.agentreact.android.ui.theme.FlFormSheet
 import com.agentreact.android.ui.theme.FlInnerShape
 import com.agentreact.android.ui.theme.FlPillShape
+import com.agentreact.android.ui.theme.FlResizableLazyBox
 import com.agentreact.android.ui.voice.PSTN_SPEAKING_STYLE_PRESETS
 
 @Composable
@@ -584,10 +584,14 @@ internal fun DeviceContactImportDialog(
                             modifier = Modifier.padding(vertical = 8.dp),
                         )
                     } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 280.dp),
+                        FlResizableLazyBox(
+                            minHeight = 140.dp,
+                            defaultHeight = 260.dp,
+                            maxHeight = 460.dp,
+                            showFrame = false,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentPadding = PaddingValues(0.dp),
+                            verticalArrangement = Arrangement.spacedBy(0.dp),
                         ) {
                             items(results, key = { "${it.id}_${it.phoneNumber}" }) { item ->
                                 Column(

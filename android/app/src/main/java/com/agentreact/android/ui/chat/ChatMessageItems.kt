@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -68,6 +69,7 @@ import com.agentreact.android.core.network.ThreadMessageItem
 import com.agentreact.android.ui.theme.BrandRhinoIcon
 import com.agentreact.android.ui.theme.FlInnerShape
 import com.agentreact.android.ui.theme.FlPillShape
+import com.agentreact.android.ui.theme.FlResizableScrollBox
 import com.agentreact.android.ui.theme.FlTonalCard
 import com.agentreact.android.ui.theme.LocalSemanticColors
 import kotlinx.coroutines.delay
@@ -234,18 +236,22 @@ internal fun AssistantMessageBlock(
         }
 
         if (!message.reasoning.isNullOrBlank()) {
+            val reasoningSurfaceColor = LocalSemanticColors.current.cardSurface
             Surface(
                 shape = FlInnerShape,
-                color = LocalSemanticColors.current.cardSurface,
+                color = reasoningSurfaceColor,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
                     .animateContentSize()
-                    .clip(FlInnerShape)
-                    .clickable { reasoningExpanded = !reasoningExpanded },
+                    .clip(FlInnerShape),
             ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { reasoningExpanded = !reasoningExpanded }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -269,25 +275,34 @@ internal fun AssistantMessageBlock(
                         )
                     }
                     AnimatedVisibility(visible = reasoningExpanded) {
-                        Row(
-                            modifier = Modifier
-                                .padding(top = 8.dp)
-                                .height(IntrinsicSize.Min),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        FlResizableScrollBox(
+                            minHeight = 110.dp,
+                            defaultHeight = 180.dp,
+                            maxHeight = 420.dp,
+                            showFrame = false,
+                            containerColor = reasoningSurfaceColor,
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 10.dp),
                         ) {
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .width(2.5.dp)
-                                    .fillMaxHeight()
-                                    .clip(FlPillShape)
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                            )
-                            Text(
-                                text = message.reasoning,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(2.5.dp)
+                                        .fillMaxHeight()
+                                        .clip(FlPillShape)
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                )
+                                Text(
+                                    text = message.reasoning,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
                 }
@@ -301,20 +316,24 @@ internal fun AssistantMessageBlock(
                 message.durationMs != null && message.durationMs > 0 -> "用时 ${formatElapsedMs(message.durationMs)}"
                 else -> latestProgress ?: "已调用 ${message.toolCalls.size} 项工具"
             }
+            val toolsSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = toolsSurfaceColor,
                 border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable {
-                        userToggledTools = true
-                        toolsExpanded = !toolsExpanded
-                    },
+                    .clip(RoundedCornerShape(14.dp)),
             ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                userToggledTools = true
+                                toolsExpanded = !toolsExpanded
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -348,8 +367,13 @@ internal fun AssistantMessageBlock(
                         )
                     }
                     AnimatedVisibility(visible = toolsExpanded) {
-                        Column(
-                            modifier = Modifier.padding(top = 8.dp, start = 4.dp),
+                        FlResizableScrollBox(
+                            minHeight = 100.dp,
+                            defaultHeight = 168.dp,
+                            maxHeight = 360.dp,
+                            showFrame = false,
+                            containerColor = toolsSurfaceColor,
+                            contentPadding = PaddingValues(start = 16.dp, end = 12.dp, bottom = 9.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             message.progress.forEach { p ->

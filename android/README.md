@@ -61,7 +61,7 @@ com.agentreact.android
     ├── console/                       # ConsoleViewModel（ConsoleDialogState）、ConsoleScreen + tabs/ 8 个独立 Tab 文件（含 TtsTab）
     ├── settings/                      # SettingsScreen（8 子页含 SettingsProfileSubPage [个人信息/改名/改密]、SettingsPstnSubPage、SettingsPstnDialogs [基于 FlFormSheet]、SettingsVoiceSubPage）、VoicePreviewController
     ├── voice/                         # VoiceCallScreen、PstnCallSetupSheet、PstnGatewayStatusCard、PstnContactsPickerCard、PstnCallMonitorOverlay + PstnCallMonitorComponents（现代通话页、默认旁听、无拨号盘）、PstnWhisperInputBar（悬浮胶囊耳语+按住说话）、PstnRecordingMiniPlayer、PstnCallReplaySheet、PstnAssetsCards、PstnPersonaEditorCard
-    └── theme/                         # Theme、FlClashComponents、FlDialogs（FlFormSheet/FlConfirmDialog/FlTagPill）、FlDataTable、FeedbackComponents（AppMessageHost/AppFeedbackController/LocalAppFeedback）
+    └── theme/                         # Theme、FlClashComponents、FlDialogs（FlFormSheet/FlConfirmDialog/FlTagPill）、FlDataTable、FlResizablePanel（FlResizableScrollBox/FlResizableLazyBox/FlResizableSectionCard + FlResizablePanelPolicy）、FeedbackComponents（AppMessageHost/AppFeedbackController/LocalAppFeedback）
 ```
 
 ## `AppContainer` 依赖装配与单向数据流

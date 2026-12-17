@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agentreact.android.ui.theme.FlPillShape
+import com.agentreact.android.ui.theme.FlResizableLazyBox
 
 internal enum class SseSubTab(val label: String) {
     EVENTS("事件流"),
@@ -260,13 +262,16 @@ private fun TurnEventGroupCard(
             }
 
             AnimatedVisibility(visible = expanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(8.dp),
+                FlResizableLazyBox(
+                    minHeight = 120.dp,
+                    defaultHeight = 240.dp,
+                    maxHeight = 460.dp,
+                    showFrame = false,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    contentPadding = PaddingValues(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    turn.rows.forEach { row ->
+                    items(turn.rows, key = { it.id }) { row ->
                         if (row.tokenBatch != null) {
                             DiagnosticTokenRowCard(row = row)
                         } else {

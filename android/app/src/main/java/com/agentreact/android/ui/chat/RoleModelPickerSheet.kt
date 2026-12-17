@@ -5,16 +5,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -46,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.network.ModelMetaResponse
 import com.agentreact.android.core.network.ModelRoleOption
+import com.agentreact.android.ui.theme.FlResizableLazyBox
 
 internal data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
@@ -137,10 +137,13 @@ fun RoleModelPickerSheet(
                     } else {
                         listOf("graph" to "对话流程")
                     }
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 400.dp),
+                    FlResizableLazyBox(
+                        minHeight = 160.dp,
+                        defaultHeight = 320.dp,
+                        maxHeight = 520.dp,
+                        showFrame = false,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentPadding = PaddingValues(0.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         groups.forEach { (groupId, groupLabel) ->
@@ -311,10 +314,13 @@ fun RoleModelPickerSheet(
                 }
                 val currentModelId = selectedModels[activeRole.role]
 
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp),
+                FlResizableLazyBox(
+                    minHeight = 160.dp,
+                    defaultHeight = 320.dp,
+                    maxHeight = 500.dp,
+                    showFrame = false,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentPadding = PaddingValues(0.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (filtered.isEmpty()) {

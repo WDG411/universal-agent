@@ -4,15 +4,14 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.network.VoiceConfiguration
+import com.agentreact.android.ui.theme.FlResizableLazyBox
 import com.agentreact.android.ui.theme.FlStatusBadge
 
 @Composable
@@ -68,8 +68,13 @@ internal fun VoicePickerSheetContent(
                 modifier = Modifier.padding(vertical = 20.dp),
             )
         } else {
-            LazyColumn(
-                modifier = Modifier.heightIn(max = 380.dp),
+            FlResizableLazyBox(
+                minHeight = 160.dp,
+                defaultHeight = 320.dp,
+                maxHeight = 500.dp,
+                showFrame = false,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentPadding = PaddingValues(0.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (customVoices.isNotEmpty()) {

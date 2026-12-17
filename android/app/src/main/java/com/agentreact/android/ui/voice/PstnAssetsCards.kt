@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -50,6 +51,7 @@ import com.agentreact.android.core.network.PstnCallTemplate
 import com.agentreact.android.core.network.PstnContact
 import com.agentreact.android.ui.theme.FlInnerShape
 import com.agentreact.android.ui.theme.FlPillShape
+import com.agentreact.android.ui.theme.FlResizableSectionCard
 
 private data class BuiltinPstnTemplate(
     val title: String,
@@ -408,136 +410,105 @@ internal fun PstnRecentCallsSection(
     if (recentCalls.isEmpty()) return
     var expanded by remember { mutableStateOf(false) }
 
-    Surface(
-        shape = FlInnerShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-        modifier = Modifier.fillMaxWidth(),
+    FlResizableSectionCard(
+        title = "最近代打记录",
+        icon = Icons.Rounded.History,
+        badgeText = "${recentCalls.size} 条",
+        subtitle = "点击一键重拨 · 底部拖动可缩放列表高度",
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        minHeight = 140.dp,
+        defaultHeight = 256.dp,
+        maxHeight = 480.dp,
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+        itemsIndexed(
+            items = recentCalls,
+            key = { idx, call -> "${idx}_${call.id}_${call.callId.orEmpty()}_${call.phoneNumber}" },
+        ) { _, call ->
+            val title = call.contactName.ifBlank { call.phoneNumber }
+            val secs = (call.durationMs / 1000L).coerceAtLeast(0L)
+            val statusTag = when (call.status) {
+                "ended" -> if (secs > 0) "已接通 ${secs}s" else "已结束"
+                "failed" -> "未接通"
+                else -> call.status
+            }
+            Surface(
+                shape = FlInnerShape,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(FlInnerShape)
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .clip(FlInnerShape),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.History,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "最近代打记录（${recentCalls.size} 条 · 点击一键重拨）",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            AnimatedVisibility(visible = expanded) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    recentCalls.take(8).forEach { call ->
-                        val title = call.contactName.ifBlank { call.phoneNumber }
-                        val secs = (call.durationMs / 1000L).coerceAtLeast(0L)
-                        val statusTag = when (call.status) {
-                            "ended" -> if (secs > 0) "已接通 ${secs}s" else "已结束"
-                            "failed" -> "未接通"
-                            else -> call.status
-                        }
-                        Surface(
-                            shape = FlInnerShape,
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(FlInnerShape),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onSelectForRedial(call)
+                                expanded = false
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onSelectForRedial(call)
-                                            expanded = false
-                                        },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            Text(
-                                                text = title,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = statusTag,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (call.status == "failed") {
-                                                    MaterialTheme.colorScheme.error
-                                                } else {
-                                                    MaterialTheme.colorScheme.primary
-                                                },
-                                            )
-                                        }
-                                        if (call.objective.isNotBlank()) {
-                                            Text(
-                                                text = call.objective,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            onSelectForRedial(call)
-                                            expanded = false
-                                        },
-                                        modifier = Modifier.size(32.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Replay,
-                                            contentDescription = "带入重拨",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                }
-                                if (!call.callId.isNullOrBlank() &&
-                                    (call.recordingStatus == "ready" || call.recordingStatus == "processing")
-                                ) {
-                                    PstnRecordingMiniPlayer(
-                                        call = call,
-                                        compact = true,
-                                    )
-                                }
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = statusTag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (call.status == "failed") {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                )
+                            }
+                            if (call.objective.isNotBlank()) {
+                                Text(
+                                    text = call.objective,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
+                        IconButton(
+                            onClick = {
+                                onSelectForRedial(call)
+                                expanded = false
+                            },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Replay,
+                                contentDescription = "带入重拨",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    if (!call.callId.isNullOrBlank() &&
+                        (call.recordingStatus == "ready" || call.recordingStatus == "processing")
+                    ) {
+                        PstnRecordingMiniPlayer(
+                            call = call,
+                            compact = true,
+                        )
                     }
                 }
             }

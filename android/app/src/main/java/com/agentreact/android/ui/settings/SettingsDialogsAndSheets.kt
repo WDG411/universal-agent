@@ -4,14 +4,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +30,8 @@ import com.agentreact.android.core.network.VoiceModelOption
 import com.agentreact.android.core.network.VoiceProfile
 import com.agentreact.android.ui.theme.FlConfirmDialog
 import com.agentreact.android.ui.theme.AppMonoTypography
+import com.agentreact.android.ui.theme.FlResizableLazyBox
+import com.agentreact.android.ui.theme.FlResizableScrollBox
 import com.agentreact.android.ui.theme.FlSheetSearchBar
 
 @Composable
@@ -74,11 +73,13 @@ internal fun SettingsTermsDialog(
         onDismissRequest = onDismiss,
         title = { Text("服务协议与隐私说明", fontWeight = FontWeight.SemiBold) },
         text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 360.dp)
-                    .verticalScroll(rememberScrollState()),
+            FlResizableScrollBox(
+                minHeight = 140.dp,
+                defaultHeight = 280.dp,
+                maxHeight = 460.dp,
+                showFrame = false,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentPadding = PaddingValues(0.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
@@ -256,10 +257,13 @@ internal fun VoicePickerModalSheet(
                 modifier = Modifier.padding(bottom = 10.dp),
             )
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 360.dp),
+            FlResizableLazyBox(
+                minHeight = 160.dp,
+                defaultHeight = 320.dp,
+                maxHeight = 500.dp,
+                showFrame = false,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentPadding = PaddingValues(0.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 when (activeSheet) {

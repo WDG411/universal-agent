@@ -3,16 +3,14 @@ package com.agentreact.android.ui.chat
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Campaign
@@ -45,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.network.AnnouncementItem
 import com.agentreact.android.core.network.KnowledgeSourceItem
+import com.agentreact.android.ui.theme.FlResizableScrollBox
 
 data class OrderedCitation(
     val number: Int,
@@ -241,11 +240,13 @@ fun AnnouncementBannerStrip(
             onDismissRequest = { detailItem = null },
             title = { Text(item.title, style = MaterialTheme.typography.titleMedium) },
             text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 320.dp)
-                        .verticalScroll(rememberScrollState()),
+                FlResizableScrollBox(
+                    minHeight = 120.dp,
+                    defaultHeight = 240.dp,
+                    maxHeight = 440.dp,
+                    showFrame = false,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentPadding = PaddingValues(0.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
@@ -338,24 +339,19 @@ fun SourceCitationSheet(
                 )
             }
 
-            Surface(
+            FlResizableScrollBox(
+                minHeight = 140.dp,
+                defaultHeight = 280.dp,
+                maxHeight = 480.dp,
                 shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 340.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                contentPadding = PaddingValues(14.dp),
             ) {
-                Column(
-                    modifier = Modifier
-                        .verticalScroll(rememberScrollState())
-                        .padding(14.dp),
-                ) {
-                    Text(
-                        text = src.content.ifBlank { "（无原文内容）" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
+                Text(
+                    text = src.content.ifBlank { "（无原文内容）" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
             }
         }
     }

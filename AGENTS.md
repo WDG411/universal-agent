@@ -14,7 +14,7 @@ android/app/src/main/java/com/agentreact/android/
 ├── core/           # network（AuthorizedHttpTransport/SseStreamClient/PreferencesStore）、contacts、media、audio（Pcm16kRecorder/VoicePreviewPlayer/PstnRecordingPlayerController）、update
 ├── data/repository/ # 7 个领域 Repository（Auth / Chat / Knowledge / ModelConsole / AdminConsole / VoiceConfig / PstnCall）
 ├── voice/          # VoiceTransport、VoiceSignalingCodec、LiveKitVoiceTransport、VoiceCallController、PstnCallCoordinator（+ PstnAssetsController / PstnBridgeStatusController）、PstnCallStateReducer、PstnLiveKitObserver
-└── ui/             # Jetpack Compose + Material 3 页面、ViewModel 与主题系统组件（AppMessageHost / FlDialogs / FlDataTable）
+└── ui/             # Jetpack Compose + Material 3 页面、ViewModel 与主题系统组件（AppMessageHost / FlDialogs / FlDataTable / FlResizablePanel）
 ```
 
 ### 架构与语音红线
@@ -29,7 +29,7 @@ android/app/src/main/java/com/agentreact/android/
    - 服务端双路精修（Silero VAD v5 + 后台流式 Paraformer + SenseVoiceSmall）不推草稿字幕；下行 TTS 严禁静默跨音色/跨引擎回退。
    - PSTN 代打电话监看端（`PstnLiveKitObserver` + `PstnCallMonitorOverlay` + `PstnCallMonitorComponents` + `PstnWhisperInputBar`）对普通用户彻底屏蔽底层蓝牙/VoLTE 硬件细节：默认开启实时旁听（左下角圆形音量键一键静音），取消拨号盘，点击「我来接管」统一发送 `release_sco = false` 并开启当前手机 App 麦克风实时对讲；耳语输入栏内置 `Pcm16kRecorder` 按住说话经 `POST /api/voice/transcribe` 复用服务端 SenseVoiceSmall 转写；通过 `PstnCallStateReducer` 丢弃终态后的延迟残余帧；服务端对 `/api/pstn/status` 返回 `404` 时静默降级隐藏入口；填写表单通过 `PstnSetupDraft` 持久暂存防误滑丢失，通讯录优先融合软件常用通讯录与系统通讯录（`PstnContactsPickerCard`），归档卡片与最近通话内嵌 `PstnRecordingMiniPlayer` 并支持 `PstnCallReplaySheet` 录音+字幕时间轴联动点字跳音。
    - **检查更新与账号体系**：`AppUpdater` 开启 `isLenient` / `coerceInputValues`，后端返回有效版本且已最新时直接返回 `UpToDate`，绝不回落 GitHub 匿名接口触发限流 403；全仓固定直连 `DEFAULT_SERVER_URL`，登录页与设置页不暴露服务端地址配置；设置页提供独立「个人信息」子页（`SettingsProfileSubPage`，接入 `GET/PATCH /api/auth/me` 与 `POST /api/auth/change-password`）。
-   - **统一系统反馈、凭据回显与持久化**：全部异步成功/报错提示通过 `LocalAppFeedback` → 全局顶部居中圆胶囊 `AppMessageHost`（`statusBarsPadding()` 避让状态栏、语义微光圆形图标徽章、弹簧缩放滑入、向上轻滑关闭与 `hostStack` 多窗口防遮挡栈协调，覆盖 `AppFeedbackControllerTest` 单测）呈现，零内联横幅挤压；`SecretTransport` 与 Rust 网关/Web 前端统一使用三段点分 `enc:v1:<b64_ek>.<b64_iv>.<b64_ct>`（兼容旧 JSON 信封），模型平台 API Key、用户密码与发信邮箱密码均解密回显（默认实心圆掩码 + 眼睛切换，脏值判定防误覆写）；每会话挂载的知识库列表持久化于 `PreferencesStore`；复杂编辑表单优先使用 `FlFormSheet`，破坏性删除/退出确认统一使用 `FlConfirmDialog`。
+   - **统一系统反馈、可缩放滚动容器、凭据回显与持久化**：全部异步成功/报错提示通过 `LocalAppFeedback` → 全局顶部居中圆胶囊 `AppMessageHost`（`statusBarsPadding()` 避让状态栏、语义微光圆形图标徽章、弹簧缩放滑入、向上轻滑关闭与 `hostStack` 多窗口防遮挡栈协调，覆盖 `AppFeedbackControllerTest` 单测）呈现，零内联横幅挤压；**禁止“一页到底”的无边界长区块展开**——凡嵌入表单/抽屉/弹窗/消息内的长列表或长文本（最近代打记录、选号通讯录、深度思考与工具步骤、知识库挂载、诊断事件组、模型/音色选择器、公告与引用原文等）统一复用系统组件 `FlResizablePanel`（`FlResizableScrollBox` / `FlResizableLazyBox` / `FlResizableSectionCard`，覆盖 `FlResizablePanelTest` 单测），强制按屏高动态限幅并支持内部滚动、底部手柄上下拖拽缩放与一键展开/还原；`SecretTransport` 与 Rust 网关/Web 前端统一使用三段点分 `enc:v1:<b64_ek>.<b64_iv>.<b64_ct>`（兼容旧 JSON 信封），模型平台 API Key、用户密码与发信邮箱密码均解密回显（默认实心圆掩码 + 眼睛切换，脏值判定防误覆写）；每会话挂载的知识库列表持久化于 `PreferencesStore`；复杂编辑表单优先使用 `FlFormSheet`，破坏性删除/退出确认统一使用 `FlConfirmDialog`。
 4. **纯 JVM 可测性**：信令编解码（`VoiceSignalingCodec` / `PstnCallSignalingParser`）、状态机（`VoiceCallController` / `PstnCallStateReducer`）、聊天归约器（`ChatStreamReducer`）、附件编排等核心逻辑保持无 Android 框架强依赖，确保 `./gradlew testDebugUnitTest` 快速稳定运行。
 5. **敏感信息保护**：严禁在代码、日志或文档中写入真实服务器用户名、明文密码、签名口令或 Token（统一使用 `$HOME` 与环境变量 / CI Secrets 名称）。
 
