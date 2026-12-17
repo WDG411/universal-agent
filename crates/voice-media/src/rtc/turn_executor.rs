@@ -63,6 +63,7 @@ struct VoiceTurnRequest {
     room_name: String,
     signaling: SignalingBus,
     playback: Arc<PlaybackBuffer>,
+    session_state: Arc<Mutex<MutableSessionState>>,
     turn_id: String,
     mode: TurnMode,
     thread_id: String,
@@ -235,6 +236,20 @@ async fn settle_and_commit_turn(
         ctx.should_commit_assistant,
         ctx.commit_user_text,
     );
+
+    // Record the last audible assistant text for the next turn-detector context prompt.
+    let spoken_for_ctx = if !decision.assistant_text_to_commit.trim().is_empty() {
+        Some(decision.assistant_text_to_commit.trim())
+    } else if !cancelled && !ctx.full_reply.trim().is_empty() {
+        Some(ctx.full_reply.trim())
+    } else {
+        None
+    };
+    if let Some(spoken) = spoken_for_ctx {
+        if let Ok(mut st) = req.session_state.lock() {
+            st.last_assistant_text = spoken.to_string();
+        }
+    }
 
     if decision.should_commit || ctx.post_commit_warmup.is_some() {
         let client = engine.llm_client.clone();
@@ -503,6 +518,7 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
                 room_name: room_name.clone(),
                 signaling: signaling.clone(),
                 playback: playback.clone(),
+                session_state: session_state.clone(),
                 turn_id: turn_id.clone(),
                 mode,
                 thread_id,

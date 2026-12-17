@@ -1,8 +1,10 @@
-//! Dual-signal neural turn detector HTTP client (`agent-turn-detector.service`).
+//! Dual-signal neural turn detector HTTP client (`agent-turn-detector.service`)
+//! and probability-to-silence-ceiling mapper.
 //!
 //! Queries the local CPU-only ONNX fusion service (Smart Turn v3.2 audio prosody +
-//! LiveKit turn-detector v0.4.1-intl text semantics) with a strict 150ms timeout,
-//! seamlessly falling back to `HeuristicSemanticTurnDetector` if unavailable.
+//! LiveKit turn-detector v0.4.1-intl text semantics with prior assistant context)
+//! with a strict 160ms timeout, seamlessly falling back to `HeuristicSemanticTurnDetector`
+//! if unavailable.
 
 use std::time::Duration;
 
@@ -22,6 +24,51 @@ pub struct TurnPrediction {
     pub text_prob: Option<f32>,
     pub latency_ms: f32,
     pub mode: String,
+    pub context_turns: u32,
+}
+
+/// Action derived from mapping a continuous EOT probability into a scenario-aware
+/// silence wait ceiling (eliminating the coarse binary 520ms vs 1300ms cliff).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnSilenceDecision {
+    /// High EOT confidence: commit the utterance immediately without further waiting.
+    CommitNow,
+    /// Hold the utterance with a dynamic silence ceiling (in ms) inversely proportional
+    /// to end-of-turn confidence.
+    HoldCeilingMs(u32),
+}
+
+/// Maps a fused end-of-turn probability `[0.0, 1.0]` to an immediate commit or
+/// tiered silence wait ceiling, tuned separately for standard chat vs PSTN calls
+/// (e.g., phone number / address dictation in PSTN needs longer low-prob hold windows).
+pub fn map_turn_prob_to_silence_decision(
+    probability: f32,
+    is_pstn: bool,
+) -> TurnSilenceDecision {
+    let p = probability.clamp(0.0, 1.0);
+    if is_pstn {
+        if p >= 0.60 {
+            TurnSilenceDecision::CommitNow
+        } else if p >= 0.42 {
+            TurnSilenceDecision::HoldCeilingMs(380)
+        } else if p >= 0.25 {
+            TurnSilenceDecision::HoldCeilingMs(620)
+        } else if p >= 0.12 {
+            TurnSilenceDecision::HoldCeilingMs(950)
+        } else {
+            TurnSilenceDecision::HoldCeilingMs(1400)
+        }
+    } else if p >= 0.65 {
+        TurnSilenceDecision::CommitNow
+    } else if p >= 0.45 {
+        TurnSilenceDecision::HoldCeilingMs(420)
+    } else if p >= 0.30 {
+        TurnSilenceDecision::HoldCeilingMs(650)
+    } else if p >= 0.15 {
+        TurnSilenceDecision::HoldCeilingMs(950)
+    } else {
+        TurnSilenceDecision::HoldCeilingMs(1350)
+    }
 }
 
 #[derive(Serialize)]
@@ -30,6 +77,8 @@ struct PredictRequest<'a> {
     pcm16_b64: String,
     sample_rate: u32,
     silence_ms: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_assistant_text: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +93,8 @@ struct PredictResponse {
     latency_ms: f32,
     #[serde(default)]
     mode: String,
+    #[serde(default)]
+    context_turns: u32,
 }
 
 #[derive(Clone)]
@@ -65,13 +116,31 @@ impl DualTurnDetectorClient {
         self.endpoint_url.is_some()
     }
 
-    /// Predicts whether the user has finished their turn using both audio prosody and text semantics.
+    /// Predicts whether the user has finished their turn using both audio prosody and
+    /// text semantics (without prior assistant context).
     pub async fn predict(
         &self,
         transcript: &str,
         pcm_16k: &[i16],
         silence_ms: u32,
     ) -> TurnPrediction {
+        self.predict_with_context(transcript, pcm_16k, silence_ms, None)
+            .await
+    }
+
+    /// Predicts end-of-turn probability while feeding the prior assistant turn text so
+    /// LiveKit v0.4.1-intl can dynamically extend wait windows during structured answers
+    /// (e.g., dictating a phone number, address, or confirmation code).
+    pub async fn predict_with_context(
+        &self,
+        transcript: &str,
+        pcm_16k: &[i16],
+        silence_ms: u32,
+        last_assistant_text: Option<&str>,
+    ) -> TurnPrediction {
+        let cleaned_ctx = last_assistant_text
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         if let Some(ref url) = self.endpoint_url {
             let slice = if pcm_16k.len() > MAX_TURN_AUDIO_SAMPLES_16K {
                 &pcm_16k[pcm_16k.len() - MAX_TURN_AUDIO_SAMPLES_16K..]
@@ -84,6 +153,7 @@ impl DualTurnDetectorClient {
                 pcm16_b64,
                 sample_rate: 16_000,
                 silence_ms,
+                last_assistant_text: cleaned_ctx,
             };
             match self
                 .http
@@ -106,6 +176,7 @@ impl DualTurnDetectorClient {
                             } else {
                                 parsed.mode
                             },
+                            context_turns: parsed.context_turns,
                         };
                     }
                 }
@@ -133,6 +204,7 @@ impl DualTurnDetectorClient {
             text_prob: Some(prob),
             latency_ms: 0.0,
             mode: "heuristic_fallback".to_string(),
+            context_turns: 0,
         }
     }
 }
@@ -187,10 +259,51 @@ mod tests {
         assert_eq!(encode_pcm16_base64(&[]), "");
     }
 
+    #[test]
+    fn probability_mapping_is_monotonic_and_distinguishes_standard_vs_pstn() {
+        // Standard chat tiers
+        assert_eq!(
+            map_turn_prob_to_silence_decision(0.70, false),
+            TurnSilenceDecision::CommitNow
+        );
+        assert_eq!(
+            map_turn_prob_to_silence_decision(0.55, false),
+            TurnSilenceDecision::HoldCeilingMs(420)
+        );
+        assert_eq!(
+            map_turn_prob_to_silence_decision(0.35, false),
+            TurnSilenceDecision::HoldCeilingMs(650)
+        );
+        assert_eq!(
+            map_turn_prob_to_silence_decision(0.20, false),
+            TurnSilenceDecision::HoldCeilingMs(950)
+        );
+        assert_eq!(
+            map_turn_prob_to_silence_decision(0.05, false),
+            TurnSilenceDecision::HoldCeilingMs(1350)
+        );
+
+        // PSTN tiers: slightly snappier at 0.62, slightly longer hold for dictation (<0.12)
+        assert_eq!(
+            map_turn_prob_to_silence_decision(0.62, true),
+            TurnSilenceDecision::CommitNow
+        );
+        assert_eq!(
+            map_turn_prob_to_silence_decision(0.50, true),
+            TurnSilenceDecision::HoldCeilingMs(380)
+        );
+        assert_eq!(
+            map_turn_prob_to_silence_decision(0.08, true),
+            TurnSilenceDecision::HoldCeilingMs(1400)
+        );
+    }
+
     #[tokio::test]
     async fn client_without_endpoint_falls_back_to_heuristic() {
         let client = DualTurnDetectorClient::new(reqwest::Client::new(), None);
-        let p_done = client.predict("你觉得有什么好聊的呢", &[], 220).await;
+        let p_done = client
+            .predict_with_context("你觉得有什么好聊的呢", &[], 220, Some("今天想聊点什么？"))
+            .await;
         assert!(p_done.complete);
         assert_eq!(p_done.mode, "heuristic_fallback");
 

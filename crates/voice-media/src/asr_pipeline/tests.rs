@@ -240,3 +240,111 @@ fn sensevoice_non_speech_event_blocks_streaming_fallback() {
         "non-speech event from SenseVoice must suppress noisy streaming fallback"
     );
 }
+
+struct MockAttenuatingDenoiser {
+    /// Replaces incoming samples with `output_level` so tests can verify whether
+    /// VAD and/or ASR received raw vs denoised PCM.
+    output_level: i16,
+}
+
+impl OnlineAudioDenoiser for MockAttenuatingDenoiser {
+    fn name(&self) -> &'static str {
+        "mock-gtcrn"
+    }
+    fn denoise_pcm_16k(&mut self, pcm_16k: &[i16]) -> Vec<i16> {
+        vec![self.output_level; pcm_16k.len()]
+    }
+    fn reset(&mut self) {}
+}
+
+struct CapturingOfflineAsr {
+    last_max_abs: std::sync::Mutex<i16>,
+}
+
+impl OfflineAsrEngine for CapturingOfflineAsr {
+    fn name(&self) -> &'static str {
+        "capturing-sensevoice"
+    }
+    fn transcribe_pcm_16k(&self, pcm_16k: &[i16]) -> Result<OfflineAsrResult, String> {
+        let peak = pcm_16k.iter().map(|s| s.saturating_abs()).max().unwrap_or(0);
+        *self.last_max_abs.lock().unwrap() = peak;
+        Ok(OfflineAsrResult {
+            text: "测试结果".to_string(),
+            lang: "zh".to_string(),
+            emotion: "NEUTRAL".to_string(),
+            event: "Speech".to_string(),
+        })
+    }
+}
+
+#[test]
+fn denoiser_scope_vad_only_suppresses_vad_noise_while_keeping_raw_audio_for_asr() {
+    // Raw noisy frame has amplitude 1200; denoiser cleans it down to 100 (below VAD threshold 500)
+    // so noisy background never falsely triggers VAD.
+    let mut pipe_noise = TurnAsrPipeline::from_parts(
+        AsrMode::SenseVoice,
+        Box::new(MockVad { threshold: 500 }),
+        None,
+        None,
+    )
+    .with_denoiser(
+        Some(Box::new(MockAttenuatingDenoiser { output_level: 100 })),
+        DenoiserScope::VadOnly,
+    );
+    let noisy = vec![1200i16; 320];
+    assert!(
+        !pipe_noise.push_frame(&noisy, 20).is_speech,
+        "VadOnly denoiser must attenuate background noise before VAD"
+    );
+
+    // When speech passes VAD (denoised output=800 >= 500), VadOnly must still feed raw PCM (2400)
+    // into SenseVoice/utterance_pcm, whereas VadAndAsr feeds the denoised PCM (800).
+    let cap_vad_only = Arc::new(CapturingOfflineAsr {
+        last_max_abs: std::sync::Mutex::new(0),
+    });
+    let mut pipe_vad_only = TurnAsrPipeline::from_parts(
+        AsrMode::SenseVoice,
+        Box::new(MockVad { threshold: 500 }),
+        None,
+        Some(cap_vad_only.clone()),
+    )
+    .with_denoiser(
+        Some(Box::new(MockAttenuatingDenoiser { output_level: 800 })),
+        DenoiserScope::VadOnly,
+    );
+    let raw_speech = vec![2400i16; 320];
+    let silence = vec![0i16; 320];
+    for _ in 0..8 {
+        assert!(pipe_vad_only.push_frame(&raw_speech, 20).is_speech);
+    }
+    let _ = pipe_vad_only.commit_now().expect("commit VadOnly");
+    assert_eq!(
+        *cap_vad_only.last_max_abs.lock().unwrap(),
+        2400,
+        "VadOnly must preserve raw PCM for SenseVoice/SmartTurn"
+    );
+
+    let cap_both = Arc::new(CapturingOfflineAsr {
+        last_max_abs: std::sync::Mutex::new(0),
+    });
+    let mut pipe_both = TurnAsrPipeline::from_parts(
+        AsrMode::SenseVoice,
+        Box::new(MockVad { threshold: 500 }),
+        None,
+        Some(cap_both.clone()),
+    )
+    .with_denoiser(
+        Some(Box::new(MockAttenuatingDenoiser { output_level: 800 })),
+        DenoiserScope::VadAndAsr,
+    );
+    for _ in 0..8 {
+        assert!(pipe_both.push_frame(&raw_speech, 20).is_speech);
+    }
+    let _ = pipe_both.push_frame(&silence, 20);
+    let _ = pipe_both.commit_now().expect("commit VadAndAsr");
+    assert_eq!(
+        *cap_both.last_max_abs.lock().unwrap(),
+        800,
+        "VadAndAsr must route denoised PCM to SenseVoice/ASR"
+    );
+}

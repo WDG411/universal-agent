@@ -71,6 +71,9 @@ pub struct MutableSessionState {
     pub call_id: String,
     pub phone_number: String,
     pub contact_name: String,
+    /// Most recent assistant spoken text (full or barge-in truncated) fed as prior context
+    /// into LiveKit turn-detector v0.4.1-intl for structured dictation / multi-part answers.
+    pub last_assistant_text: String,
 }
 
 impl MutableSessionState {
@@ -102,6 +105,7 @@ impl MutableSessionState {
             call_id: String::new(),
             phone_number: String::new(),
             contact_name: String::new(),
+            last_assistant_text: String::new(),
         }
     }
 

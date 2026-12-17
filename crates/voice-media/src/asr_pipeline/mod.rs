@@ -11,6 +11,7 @@ use std::time::Instant;
 use crate::asr_sensevoice::{OfflineAsrEngine, OfflineAsrResult};
 use crate::asr_streaming::{StreamingAsrEngine, StreamingAsrSession};
 use crate::audio::{RingAudioBuffer, INPUT_SAMPLE_RATE_HZ};
+use crate::denoiser::{DenoiserScope, GtcrnDenoiserFactory, OnlineAudioDenoiser};
 use crate::vad::{AcousticVad, EnergyAcousticVad};
 use crate::vad_silero::SileroVadFactory;
 
@@ -148,11 +149,13 @@ impl UtteranceFilter {
     }
 }
 
-/// Shared factory holding loaded VAD / Streaming ASR / Offline ASR engines.
+/// Shared factory holding loaded VAD / Optional Online Denoiser / Streaming ASR / Offline ASR engines.
 #[derive(Clone)]
 pub struct AsrPipelineFactory {
     pub default_mode: AsrMode,
     pub vad_factory: Option<Arc<SileroVadFactory>>,
+    pub denoiser_factory: Option<Arc<GtcrnDenoiserFactory>>,
+    pub denoiser_scope: DenoiserScope,
     pub streaming_asr: Option<Arc<dyn StreamingAsrEngine>>,
     pub offline_asr: Option<Arc<dyn OfflineAsrEngine>>,
 }
@@ -167,25 +170,54 @@ impl AsrPipelineFactory {
         Self {
             default_mode,
             vad_factory,
+            denoiser_factory: None,
+            denoiser_scope: DenoiserScope::Off,
             streaming_asr,
             offline_asr,
         }
+    }
+
+    pub fn with_denoiser(
+        mut self,
+        denoiser_factory: Option<Arc<GtcrnDenoiserFactory>>,
+        denoiser_scope: DenoiserScope,
+    ) -> Self {
+        self.denoiser_factory = denoiser_factory;
+        self.denoiser_scope = if self.denoiser_factory.is_some() {
+            denoiser_scope
+        } else {
+            DenoiserScope::Off
+        };
+        self
     }
 
     pub fn empty() -> Self {
         Self {
             default_mode: AsrMode::Dual,
             vad_factory: None,
+            denoiser_factory: None,
+            denoiser_scope: DenoiserScope::Off,
             streaming_asr: None,
             offline_asr: None,
         }
     }
 
     pub fn vad_name(&self) -> &'static str {
-        if self.vad_factory.is_some() {
-            "silero-vad-v5"
+        self.vad_factory
+            .as_ref()
+            .map(|f| f.backend_name())
+            .unwrap_or("energy-vad")
+    }
+
+    pub fn denoiser_name(&self) -> &'static str {
+        if self.denoiser_factory.is_some() && self.denoiser_scope != DenoiserScope::Off {
+            match self.denoiser_scope {
+                DenoiserScope::Off => "off",
+                DenoiserScope::VadOnly => "gtcrn(vad_only)",
+                DenoiserScope::VadAndAsr => "gtcrn(vad_and_asr)",
+            }
         } else {
-            "energy-vad"
+            "off"
         }
     }
 
@@ -266,14 +298,35 @@ impl AsrPipelineFactory {
             AsrMode::Zipformer => None,
         };
 
+        let denoiser: Option<Box<dyn OnlineAudioDenoiser>> =
+            if self.denoiser_scope != DenoiserScope::Off {
+                self.denoiser_factory
+                    .as_ref()
+                    .and_then(|f| match f.create_session() {
+                        Ok(d) => Some(Box::new(d) as Box<dyn OnlineAudioDenoiser>),
+                        Err(err) => {
+                            eprintln!(
+                                "[voice-media] GTCRN denoiser session init failed, running raw PCM: {}",
+                                err
+                            );
+                            None
+                        }
+                    })
+            } else {
+                None
+            };
+
         TurnAsrPipeline::from_parts(mode, vad, streaming, offline)
+            .with_denoiser(denoiser, self.denoiser_scope)
     }
 }
 
-/// Stateful per-session ASR pipeline combining VAD + Streaming ASR + Offline ASR.
+/// Stateful per-session ASR pipeline combining optional GTCRN denoiser + VAD + Streaming ASR + Offline ASR.
 pub struct TurnAsrPipeline {
     mode: AsrMode,
     vad: Box<dyn AcousticVad + Send>,
+    denoiser: Option<Box<dyn OnlineAudioDenoiser>>,
+    denoiser_scope: DenoiserScope,
     streaming: Option<Box<dyn StreamingAsrSession>>,
     offline: Option<Arc<dyn OfflineAsrEngine>>,
     preroll: RingAudioBuffer,
@@ -296,6 +349,8 @@ impl TurnAsrPipeline {
         Self {
             mode,
             vad,
+            denoiser: None,
+            denoiser_scope: DenoiserScope::Off,
             streaming,
             offline,
             preroll: RingAudioBuffer::with_duration_ms(INPUT_SAMPLE_RATE_HZ, 400),
@@ -307,6 +362,24 @@ impl TurnAsrPipeline {
             last_streaming_text: String::new(),
             allow_short_backchannels: false,
         }
+    }
+
+    pub fn with_denoiser(
+        mut self,
+        denoiser: Option<Box<dyn OnlineAudioDenoiser>>,
+        scope: DenoiserScope,
+    ) -> Self {
+        self.denoiser = denoiser;
+        self.denoiser_scope = if self.denoiser.is_some() {
+            scope
+        } else {
+            DenoiserScope::Off
+        };
+        self
+    }
+
+    pub fn denoiser_scope(&self) -> DenoiserScope {
+        self.denoiser_scope
     }
 
     pub fn set_allow_short_backchannels(&mut self, allow: bool) {
@@ -355,6 +428,9 @@ impl TurnAsrPipeline {
 
     pub fn reset(&mut self) {
         self.vad.reset();
+        if let Some(ref mut d) = self.denoiser {
+            d.reset();
+        }
         if let Some(ref mut s) = self.streaming {
             s.reset();
         }
@@ -373,7 +449,23 @@ impl TurnAsrPipeline {
             return PipelineFrameResult::default();
         }
 
-        let prob = self.vad.speech_probability(pcm_16k);
+        let denoised_buf: Option<Vec<i16>> = if self.denoiser_scope != DenoiserScope::Off {
+            self.denoiser.as_mut().map(|d| d.denoise_pcm_16k(pcm_16k))
+        } else {
+            None
+        };
+        let vad_pcm: &[i16] = match self.denoiser_scope {
+            DenoiserScope::VadOnly | DenoiserScope::VadAndAsr => {
+                denoised_buf.as_deref().unwrap_or(pcm_16k)
+            }
+            DenoiserScope::Off => pcm_16k,
+        };
+        let asr_pcm: &[i16] = match self.denoiser_scope {
+            DenoiserScope::VadAndAsr => denoised_buf.as_deref().unwrap_or(pcm_16k),
+            DenoiserScope::Off | DenoiserScope::VadOnly => pcm_16k,
+        };
+
+        let prob = self.vad.speech_probability(vad_pcm);
         let is_speech = prob >= 0.35;
 
         // 1. Always track speech segment + pre-roll PCM so dual-signal neural turn detector
@@ -388,12 +480,12 @@ impl TurnAsrPipeline {
             }
             self.speech_ms = self.speech_ms.saturating_add(frame_ms);
             self.silence_ms = 0;
-            self.append_utterance_pcm(pcm_16k);
+            self.append_utterance_pcm(asr_pcm);
         } else if self.in_speech {
             self.silence_ms = self.silence_ms.saturating_add(frame_ms);
-            self.append_utterance_pcm(pcm_16k);
+            self.append_utterance_pcm(asr_pcm);
         } else {
-            self.preroll.push_frame(pcm_16k);
+            self.preroll.push_frame(asr_pcm);
         }
 
         let mut out = PipelineFrameResult {
@@ -405,7 +497,7 @@ impl TurnAsrPipeline {
         // 2. Feed streaming Zipformer (Dual & Zipformer modes).
         let mut streaming_final: Option<String> = None;
         if let Some(ref mut stream) = self.streaming {
-            let step = stream.accept_pcm_16k(pcm_16k);
+            let step = stream.accept_pcm_16k(asr_pcm);
             if let Some(p) = step.partial {
                 self.last_streaming_text = p.clone();
                 out.partial = Some(p);

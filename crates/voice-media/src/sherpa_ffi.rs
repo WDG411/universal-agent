@@ -242,6 +242,47 @@ pub struct SherpaOnnxSpeechSegment {
     pub _pad1: c_int,
 }
 
+// ---------------------------------------------------------------------------
+// Online Speech Denoiser (GTCRN) C-API structs — ABI-verified against c-api.h v1.13.8
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineSpeechDenoiserGtcrnModelConfig {
+    pub model: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineSpeechDenoiserDpdfNetModelConfig {
+    pub model: *const c_char,
+    pub attenuation_limit_db: c_float,
+    pub _pad: c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineSpeechDenoiserModelConfig {
+    pub gtcrn: SherpaOnnxOfflineSpeechDenoiserGtcrnModelConfig,
+    pub num_threads: c_int,
+    pub debug: c_int,
+    pub provider: *const c_char,
+    pub dpdfnet: SherpaOnnxOfflineSpeechDenoiserDpdfNetModelConfig,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOnlineSpeechDenoiserConfig {
+    pub model: SherpaOnnxOfflineSpeechDenoiserModelConfig,
+}
+
+#[repr(C)]
+pub struct SherpaOnnxDenoisedAudio {
+    pub samples: *const c_float,
+    pub n: c_int,
+    pub sample_rate: c_int,
+}
+
 // Compile-time ABI size guards (x86_64 Linux)
 #[cfg(target_pointer_width = "64")]
 const _: () = {
@@ -252,6 +293,11 @@ const _: () = {
     assert!(std::mem::size_of::<SherpaOnnxSileroVadModelConfig>() == 32);
     assert!(std::mem::size_of::<SherpaOnnxVadModelConfig>() == 88);
     assert!(std::mem::size_of::<SherpaOnnxSpeechSegment>() == 24);
+    assert!(std::mem::size_of::<SherpaOnnxOfflineSpeechDenoiserGtcrnModelConfig>() == 8);
+    assert!(std::mem::size_of::<SherpaOnnxOfflineSpeechDenoiserDpdfNetModelConfig>() == 16);
+    assert!(std::mem::size_of::<SherpaOnnxOfflineSpeechDenoiserModelConfig>() == 40);
+    assert!(std::mem::size_of::<SherpaOnnxOnlineSpeechDenoiserConfig>() == 40);
+    assert!(std::mem::size_of::<SherpaOnnxDenoisedAudio>() == 16);
 };
 
 // ---------------------------------------------------------------------------
@@ -301,6 +347,31 @@ pub type FnVadFlush = unsafe extern "C" fn(*const c_void);
 pub type FnVadFront = unsafe extern "C" fn(*const c_void) -> *const SherpaOnnxSpeechSegment;
 pub type FnDestroySpeechSegment = unsafe extern "C" fn(*const SherpaOnnxSpeechSegment);
 
+pub type FnCreateOnlineDenoiser =
+    unsafe extern "C" fn(*const SherpaOnnxOnlineSpeechDenoiserConfig) -> *const c_void;
+pub type FnDestroyOnlineDenoiser = unsafe extern "C" fn(*const c_void);
+pub type FnOnlineDenoiserGetSampleRate = unsafe extern "C" fn(*const c_void) -> c_int;
+pub type FnOnlineDenoiserGetFrameShift = unsafe extern "C" fn(*const c_void) -> c_int;
+pub type FnOnlineDenoiserRun =
+    unsafe extern "C" fn(*const c_void, *const c_float, c_int, c_int) -> *const SherpaOnnxDenoisedAudio;
+pub type FnOnlineDenoiserFlush =
+    unsafe extern "C" fn(*const c_void) -> *const SherpaOnnxDenoisedAudio;
+pub type FnOnlineDenoiserReset = unsafe extern "C" fn(*const c_void);
+pub type FnDestroyDenoisedAudio = unsafe extern "C" fn(*const SherpaOnnxDenoisedAudio);
+
+/// Optional online speech denoiser function table loaded from `libsherpa-onnx-c-api.so`.
+#[derive(Clone, Copy)]
+pub struct OnlineDenoiserSymbols {
+    pub create: FnCreateOnlineDenoiser,
+    pub destroy: FnDestroyOnlineDenoiser,
+    pub get_sample_rate: FnOnlineDenoiserGetSampleRate,
+    pub get_frame_shift: FnOnlineDenoiserGetFrameShift,
+    pub run: FnOnlineDenoiserRun,
+    pub flush: FnOnlineDenoiserFlush,
+    pub reset: FnOnlineDenoiserReset,
+    pub destroy_audio: FnDestroyDenoisedAudio,
+}
+
 /// Shared dynamically loaded `sherpa-onnx` C-API runtime.
 pub struct SherpaRuntime {
     _ort_lib: Option<Library>,
@@ -342,6 +413,9 @@ pub struct SherpaRuntime {
     pub vad_flush: FnVadFlush,
     pub vad_front: FnVadFront,
     pub destroy_speech_segment: FnDestroySpeechSegment,
+
+    // Optional online speech denoiser (GTCRN) symbols (v1.13+)
+    pub online_denoiser: Option<OnlineDenoiserSymbols>,
 }
 
 unsafe impl Send for SherpaRuntime {}
@@ -381,6 +455,49 @@ impl SherpaRuntime {
                 }
             };
         }
+
+        macro_rules! load_opt_sym {
+            ($name:literal, $ty:ty) => {
+                unsafe { capi_lib.get::<$ty>($name).ok().map(|s| *s) }
+            };
+        }
+
+        let online_denoiser = (|| -> Option<OnlineDenoiserSymbols> {
+            Some(OnlineDenoiserSymbols {
+                create: load_opt_sym!(
+                    b"SherpaOnnxCreateOnlineSpeechDenoiser\0",
+                    FnCreateOnlineDenoiser
+                )?,
+                destroy: load_opt_sym!(
+                    b"SherpaOnnxDestroyOnlineSpeechDenoiser\0",
+                    FnDestroyOnlineDenoiser
+                )?,
+                get_sample_rate: load_opt_sym!(
+                    b"SherpaOnnxOnlineSpeechDenoiserGetSampleRate\0",
+                    FnOnlineDenoiserGetSampleRate
+                )?,
+                get_frame_shift: load_opt_sym!(
+                    b"SherpaOnnxOnlineSpeechDenoiserGetFrameShiftInSamples\0",
+                    FnOnlineDenoiserGetFrameShift
+                )?,
+                run: load_opt_sym!(
+                    b"SherpaOnnxOnlineSpeechDenoiserRun\0",
+                    FnOnlineDenoiserRun
+                )?,
+                flush: load_opt_sym!(
+                    b"SherpaOnnxOnlineSpeechDenoiserFlush\0",
+                    FnOnlineDenoiserFlush
+                )?,
+                reset: load_opt_sym!(
+                    b"SherpaOnnxOnlineSpeechDenoiserReset\0",
+                    FnOnlineDenoiserReset
+                )?,
+                destroy_audio: load_opt_sym!(
+                    b"SherpaOnnxDestroyDenoisedAudio\0",
+                    FnDestroyDenoisedAudio
+                )?,
+            })
+        })();
 
         let rt = Self {
             create_online_recognizer: load_sym!(
@@ -467,6 +584,7 @@ impl SherpaRuntime {
                 b"SherpaOnnxDestroySpeechSegment\0",
                 FnDestroySpeechSegment
             ),
+            online_denoiser,
 
             _ort_lib: ort_lib,
             _capi_lib: capi_lib,

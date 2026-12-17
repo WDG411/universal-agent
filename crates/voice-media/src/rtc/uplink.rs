@@ -26,7 +26,10 @@ use crate::turn::{
     is_backchannel_text, should_swallow_backchannel_final, BargeInAction, BargeInController,
     TurnConfig,
 };
-use crate::turn_detector::{DualTurnDetectorClient, TurnPrediction, MAX_TURN_AUDIO_SAMPLES_16K};
+use crate::turn_detector::{
+    map_turn_prob_to_silence_decision, DualTurnDetectorClient, TurnPrediction,
+    TurnSilenceDecision, MAX_TURN_AUDIO_SAMPLES_16K,
+};
 
 enum AsrWorkerCmd {
     Frame {
@@ -161,7 +164,7 @@ fn spawn_asr_worker_thread(
     room_name: String,
     asr_factory: AsrPipelineFactory,
     requested_mode: Option<crate::asr_pipeline::AsrMode>,
-    allow_short_backchannels: bool,
+    is_pstn_session: bool,
     neural_turn_configured: bool,
     mut cmd_rx: mpsc::Receiver<AsrWorkerCmd>,
     evt_tx: mpsc::Sender<AsrWorkerEvent>,
@@ -170,12 +173,13 @@ fn spawn_asr_worker_thread(
     let spawn_res = builder.spawn(move || {
         let mut pipeline = asr_factory.create_session(requested_mode);
         pipeline.set_silence_ceiling_ms(520);
-        pipeline.set_allow_short_backchannels(allow_short_backchannels);
+        pipeline.set_allow_short_backchannels(is_pstn_session);
         eprintln!(
-            "[voice-media] room={} uplink ASR worker thread active (mode={}, vad={}, streaming_asr={}, sensevoice={}, neural_turn={})",
+            "[voice-media] room={} uplink ASR worker thread active (mode={}, vad={}, denoiser={}, streaming_asr={}, sensevoice={}, neural_turn={})",
             room_name,
             pipeline.mode().as_str(),
             asr_factory.vad_name(),
+            asr_factory.denoiser_name(),
             asr_factory.streaming_asr_ready(),
             asr_factory.sensevoice_ready(),
             neural_turn_configured,
@@ -298,35 +302,38 @@ fn spawn_asr_worker_thread(
                     }
                     last_turn_prob = pred.probability;
                     last_turn_pred = Some((pred.probability, pred.mode.clone(), pred.latency_ms));
-                    if pred.complete {
-                        eprintln!(
-                            "[voice-media] room={} dual-turn EARLY COMMIT prob={:.2} (audio={:?} text={:?} mode={} lat={:.1}ms silence={}ms) partial={:?}",
-                            room_name, pred.probability, pred.audio_prob, pred.text_prob, pred.mode, pred.latency_ms, silence_ms, partial
-                        );
-                        let utt = pipeline.commit_now();
-                        turn_gen = turn_gen.wrapping_add(1);
-                        turn_check_fired = false;
-                        pipeline.set_silence_ceiling_ms(520);
-                        if let Some(utt) = utt {
-                            let metrics = build_utterance_metrics(&utt, last_turn_pred.as_ref());
-                            last_turn_pred = None;
-                            if evt_tx
-                                .blocking_send(AsrWorkerEvent::FinalUtterance {
-                                    utt,
-                                    metrics,
-                                    client_asr: false,
-                                })
-                                .is_err()
-                            {
-                                break;
+                    match map_turn_prob_to_silence_decision(pred.probability, is_pstn_session) {
+                        TurnSilenceDecision::CommitNow => {
+                            eprintln!(
+                                "[voice-media] room={} dual-turn EARLY COMMIT prob={:.2} (audio={:?} text={:?} mode={} ctx={} lat={:.1}ms silence={}ms) partial={:?}",
+                                room_name, pred.probability, pred.audio_prob, pred.text_prob, pred.mode, pred.context_turns, pred.latency_ms, silence_ms, partial
+                            );
+                            let utt = pipeline.commit_now();
+                            turn_gen = turn_gen.wrapping_add(1);
+                            turn_check_fired = false;
+                            pipeline.set_silence_ceiling_ms(520);
+                            if let Some(utt) = utt {
+                                let metrics = build_utterance_metrics(&utt, last_turn_pred.as_ref());
+                                last_turn_pred = None;
+                                if evt_tx
+                                    .blocking_send(AsrWorkerEvent::FinalUtterance {
+                                        utt,
+                                        metrics,
+                                        client_asr: false,
+                                    })
+                                    .is_err()
+                                {
+                                    break;
+                                }
                             }
                         }
-                    } else {
-                        eprintln!(
-                            "[voice-media] room={} dual-turn HOLD prob={:.2} (audio={:?} text={:?} mode={} lat={:.1}ms silence={}ms) -> ceiling=1300ms partial={:?}",
-                            room_name, pred.probability, pred.audio_prob, pred.text_prob, pred.mode, pred.latency_ms, silence_ms, partial
-                        );
-                        pipeline.set_silence_ceiling_ms(1300);
+                        TurnSilenceDecision::HoldCeilingMs(ceiling_ms) => {
+                            eprintln!(
+                                "[voice-media] room={} dual-turn HOLD prob={:.2} (audio={:?} text={:?} mode={} ctx={} lat={:.1}ms silence={}ms) -> ceiling={}ms partial={:?}",
+                                room_name, pred.probability, pred.audio_prob, pred.text_prob, pred.mode, pred.context_turns, pred.latency_ms, silence_ms, ceiling_ms, partial
+                            );
+                            pipeline.set_silence_ceiling_ms(ceiling_ms);
+                        }
                     }
                 }
             }
@@ -410,10 +417,20 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                             let detector = turn_detector.clone();
                             let tx = cmd_tx.clone();
                             let turn_cancel = cancel.clone();
+                            let last_assistant = session_state
+                                .lock()
+                                .ok()
+                                .map(|st| st.last_assistant_text.clone())
+                                .filter(|s| !s.trim().is_empty());
                             tokio::spawn(async move {
                                 let pred = tokio::select! {
                                     _ = turn_cancel.cancelled() => return,
-                                    p = detector.predict(&partial, &pcm_16k, silence_ms) => p,
+                                    p = detector.predict_with_context(
+                                        &partial,
+                                        &pcm_16k,
+                                        silence_ms,
+                                        last_assistant.as_deref(),
+                                    ) => p,
                                 };
                                 let _ = tx
                                     .send(AsrWorkerCmd::TurnPredictResult {

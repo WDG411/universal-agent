@@ -12,17 +12,34 @@ use voice_media::audio::{
     compute_rms, resample_16k_to_24k, FadeEnvelope, RingAudioBuffer, DEFAULT_FRAME_SAMPLES_16K,
     DEFAULT_FRAME_SAMPLES_24K, DEFAULT_PREROLL_MS, OUTPUT_SAMPLE_RATE_HZ,
 };
+use voice_media::denoiser::{DenoiserScope, GtcrnDenoiserConfig, GtcrnDenoiserFactory};
 use voice_media::playback::PlaybackBuffer;
+use voice_media::replay::{load_wav_file_16k, run_offline_replay, ReplayOptions, ReplayReport};
 use voice_media::rtc::{
     JoinSessionRequest, LeaveSessionRequest, VoiceEngine, VoiceEngineConfig,
 };
 use voice_media::sherpa_ffi::SherpaRuntime;
 use voice_media::signaling::{SignalingPayload, VoiceSignalingEvent};
 use voice_media::turn::{BargeInAction, BargeInController, TurnConfig};
+use voice_media::turn_detector::DualTurnDetectorClient;
 use voice_media::vad::EnergyAcousticVad;
-use voice_media::vad_silero::{SileroVadConfig, SileroVadFactory};
+use voice_media::vad_silero::{SileroVadConfig, SileroVadFactory, VadEngineKind};
 
 const DEFAULT_SERVE_BIND: &str = "127.0.0.1:19890";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReplayCliArgs {
+    wav_path: PathBuf,
+    compare: bool,
+    vad_override: Option<VadEngineKind>,
+    denoiser_override: Option<DenoiserScope>,
+    asr_mode: Option<AsrMode>,
+    simulate_speaking: bool,
+    is_pstn: bool,
+    turn_detector_url: Option<String>,
+    last_assistant_text: Option<String>,
+    json: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RunMode {
@@ -31,12 +48,23 @@ enum RunMode {
         bind_addr: String,
         max_requests: Option<usize>,
     },
+    Replay(ReplayCliArgs),
 }
 
 fn parse_cli_args(args: &[String]) -> Result<RunMode, String> {
     let mut mode = RunMode::Check;
     let mut bind_addr = env::var("VOICE_MEDIA_BIND").unwrap_or_else(|_| DEFAULT_SERVE_BIND.to_string());
     let mut max_requests: Option<usize> = None;
+    let mut replay_wav: Option<PathBuf> = None;
+    let mut compare = false;
+    let mut vad_override: Option<VadEngineKind> = None;
+    let mut denoiser_override: Option<DenoiserScope> = None;
+    let mut asr_mode: Option<AsrMode> = None;
+    let mut simulate_speaking = false;
+    let mut is_pstn = false;
+    let mut turn_detector_url: Option<String> = None;
+    let mut last_assistant_text: Option<String> = None;
+    let mut json = false;
 
     let mut i = 1usize;
     while i < args.len() {
@@ -67,11 +95,80 @@ fn parse_cli_args(args: &[String]) -> Result<RunMode, String> {
                     .map_err(|_| format!("invalid --max-requests value '{}'", args[i]))?;
                 max_requests = Some(n);
             }
+            "--replay" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err(String::from("--replay requires a WAV file path"));
+                }
+                replay_wav = Some(PathBuf::from(&args[i]));
+            }
+            "--compare" => {
+                compare = true;
+            }
+            "--vad" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err(String::from("--vad requires 'silero' or 'ten-vad'"));
+                }
+                vad_override = Some(VadEngineKind::parse(&args[i]));
+            }
+            "--denoiser" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err(String::from("--denoiser requires 'off', 'vad_only', or 'vad_and_asr'"));
+                }
+                denoiser_override = Some(DenoiserScope::parse(&args[i]));
+            }
+            "--asr-mode" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err(String::from("--asr-mode requires 'dual', 'zipformer', or 'sensevoice'"));
+                }
+                asr_mode = Some(AsrMode::parse(&args[i]));
+            }
+            "--simulate-speaking" => {
+                simulate_speaking = true;
+            }
+            "--pstn" => {
+                is_pstn = true;
+            }
+            "--turn-detector" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err(String::from("--turn-detector requires a base URL (e.g. http://127.0.0.1:18202)"));
+                }
+                turn_detector_url = Some(args[i].clone());
+            }
+            "--last-assistant" => {
+                i += 1;
+                if i >= args.len() {
+                    return Err(String::from("--last-assistant requires assistant context text"));
+                }
+                last_assistant_text = Some(args[i].clone());
+            }
+            "--json" => {
+                json = true;
+            }
             other => {
                 return Err(format!("unknown argument '{}'", other));
             }
         }
         i += 1;
+    }
+
+    if let Some(wav_path) = replay_wav {
+        return Ok(RunMode::Replay(ReplayCliArgs {
+            wav_path,
+            compare,
+            vad_override,
+            denoiser_override,
+            asr_mode,
+            simulate_speaking,
+            is_pstn,
+            turn_detector_url,
+            last_assistant_text,
+            json,
+        }));
     }
 
     if let RunMode::Serve { .. } = mode {
@@ -144,7 +241,16 @@ fn run_startup_self_check() -> Result<(), String> {
     Ok(())
 }
 
-fn init_asr_pipeline_factory() -> AsrPipelineFactory {
+struct LoadedSpeechComponents {
+    default_mode: AsrMode,
+    silero_vad: Option<Arc<SileroVadFactory>>,
+    ten_vad: Option<Arc<SileroVadFactory>>,
+    gtcrn_denoiser: Option<Arc<GtcrnDenoiserFactory>>,
+    streaming_asr: Option<Arc<dyn StreamingAsrEngine>>,
+    offline_asr: Option<Arc<dyn OfflineAsrEngine>>,
+}
+
+fn load_speech_components(load_both_vads: bool, quiet: bool) -> LoadedSpeechComponents {
     let home = env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let default_mode = AsrMode::parse(
         &env::var("VOICE_ASR_MODE").unwrap_or_else(|_| "dual".to_string()),
@@ -161,21 +267,36 @@ fn init_asr_pipeline_factory() -> AsrPipelineFactory {
                 lib_dir.display(),
                 err
             );
-            return AsrPipelineFactory::new(default_mode, None, None, None);
+            return LoadedSpeechComponents {
+                default_mode,
+                silero_vad: None,
+                ten_vad: None,
+                gtcrn_denoiser: None,
+                streaming_asr: None,
+                offline_asr: None,
+            };
         }
     };
 
-    // 1. Silero VAD v5 (optional, falls back to EnergyAcousticVad)
+    let selected_vad = VadEngineKind::parse(
+        &env::var("VOICE_VAD_BACKEND").unwrap_or_else(|_| "silero".to_string()),
+    );
+
+    // 1a. Silero VAD v5
     let silero_path = env::var("SILERO_VAD_MODEL_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(&home).join("local-asr/models/silero-vad/silero_vad.onnx"));
-    let vad_factory = if silero_path.is_file() {
+    let silero_vad = if (load_both_vads || selected_vad == VadEngineKind::SileroV5)
+        && silero_path.is_file()
+    {
         match SileroVadFactory::new(runtime.clone(), SileroVadConfig::new(silero_path.clone())) {
             Ok(f) => {
-                println!(
-                    "agent-react voice-media loaded Silero VAD v5 from {}",
-                    silero_path.display()
-                );
+                if !quiet {
+                    println!(
+                        "agent-react voice-media loaded Silero VAD v5 from {}",
+                        silero_path.display()
+                    );
+                }
                 Some(Arc::new(f))
             }
             Err(err) => {
@@ -184,10 +305,71 @@ fn init_asr_pipeline_factory() -> AsrPipelineFactory {
             }
         }
     } else {
-        eprintln!(
-            "[voice-media] Silero VAD v5 model not found ({}), using EnergyAcousticVad",
-            silero_path.display()
-        );
+        if !quiet && selected_vad == VadEngineKind::SileroV5 {
+            eprintln!(
+                "[voice-media] Silero VAD v5 model not found ({}), using EnergyAcousticVad",
+                silero_path.display()
+            );
+        }
+        None
+    };
+
+    // 1b. TEN-VAD (optional A/B backend)
+    let ten_path = env::var("TEN_VAD_MODEL_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(&home).join("local-asr/models/ten-vad/ten-vad.onnx"));
+    let ten_vad = if (load_both_vads || selected_vad == VadEngineKind::TenVad) && ten_path.is_file() {
+        match SileroVadFactory::new(
+            runtime.clone(),
+            SileroVadConfig::new_ten_vad(ten_path.clone()),
+        ) {
+            Ok(f) => {
+                if !quiet {
+                    println!(
+                        "agent-react voice-media loaded TEN-VAD from {}",
+                        ten_path.display()
+                    );
+                }
+                Some(Arc::new(f))
+            }
+            Err(err) => {
+                eprintln!("[voice-media] TEN-VAD load failed: {}", err);
+                None
+            }
+        }
+    } else {
+        if !quiet && selected_vad == VadEngineKind::TenVad {
+            eprintln!(
+                "[voice-media] TEN-VAD model not found ({}), falling back",
+                ten_path.display()
+            );
+        }
+        None
+    };
+
+    // 1c. Optional GTCRN online speech denoiser (16kHz CPU ONNX)
+    let gtcrn_path = env::var("GTCRN_MODEL_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(&home).join("local-asr/models/gtcrn/gtcrn_simple.onnx"));
+    let gtcrn_denoiser = if gtcrn_path.is_file() {
+        match GtcrnDenoiserFactory::new(runtime.clone(), GtcrnDenoiserConfig::new(gtcrn_path.clone()))
+        {
+            Ok(f) => {
+                if !quiet {
+                    println!(
+                        "agent-react voice-media loaded GTCRN online denoiser from {} (frame_shift={})",
+                        gtcrn_path.display(),
+                        f.frame_shift()
+                    );
+                }
+                Some(Arc::new(f))
+            }
+            Err(err) => {
+                eprintln!("[voice-media] GTCRN online denoiser load failed: {}", err);
+                None
+            }
+        }
+    } else {
         None
     };
 
@@ -200,11 +382,13 @@ fn init_asr_pipeline_factory() -> AsrPipelineFactory {
     let streaming_asr: Option<Arc<dyn StreamingAsrEngine>> = if streaming_asr_dir.is_dir() {
         match SherpaStreamingAsr::load(runtime.clone(), &streaming_asr_dir, 4) {
             Ok(rec) => {
-                println!(
-                    "agent-react voice-media loaded Streaming ASR ({}) from {}",
-                    rec.name(),
-                    streaming_asr_dir.display()
-                );
+                if !quiet {
+                    println!(
+                        "agent-react voice-media loaded Streaming ASR ({}) from {}",
+                        rec.name(),
+                        streaming_asr_dir.display()
+                    );
+                }
                 Some(rec)
             }
             Err(err) => {
@@ -223,10 +407,12 @@ fn init_asr_pipeline_factory() -> AsrPipelineFactory {
     let offline_asr: Option<Arc<dyn OfflineAsrEngine>> = if sensevoice_dir.is_dir() {
         match SenseVoiceOfflineAsr::load(runtime.clone(), &sensevoice_dir, 4, "auto", true) {
             Ok(rec) => {
-                println!(
-                    "agent-react voice-media loaded SenseVoiceSmall from {}",
-                    sensevoice_dir.display()
-                );
+                if !quiet {
+                    println!(
+                        "agent-react voice-media loaded SenseVoiceSmall from {}",
+                        sensevoice_dir.display()
+                    );
+                }
                 Some(rec)
             }
             Err(err) => {
@@ -238,7 +424,82 @@ fn init_asr_pipeline_factory() -> AsrPipelineFactory {
         None
     };
 
-    AsrPipelineFactory::new(default_mode, vad_factory, streaming_asr, offline_asr)
+    LoadedSpeechComponents {
+        default_mode,
+        silero_vad,
+        ten_vad,
+        gtcrn_denoiser,
+        streaming_asr,
+        offline_asr,
+    }
+}
+
+fn init_asr_pipeline_factory() -> AsrPipelineFactory {
+    let selected_vad = VadEngineKind::parse(
+        &env::var("VOICE_VAD_BACKEND").unwrap_or_else(|_| "silero".to_string()),
+    );
+    let denoiser_scope = DenoiserScope::parse(
+        &env::var("VOICE_DENOISER_SCOPE").unwrap_or_else(|_| "off".to_string()),
+    );
+    let comps = load_speech_components(selected_vad == VadEngineKind::TenVad, false);
+    let vad_factory = match selected_vad {
+        VadEngineKind::TenVad => comps.ten_vad.or(comps.silero_vad),
+        VadEngineKind::SileroV5 => comps.silero_vad,
+    };
+    AsrPipelineFactory::new(
+        comps.default_mode,
+        vad_factory,
+        comps.streaming_asr,
+        comps.offline_asr,
+    )
+    .with_denoiser(comps.gtcrn_denoiser, denoiser_scope)
+}
+
+fn print_replay_reports(reports: &[ReplayReport], json_output: bool) {
+    if json_output {
+        if let Ok(s) = serde_json::to_string_pretty(reports) {
+            println!("{}", s);
+        }
+        return;
+    }
+    println!(
+        "{:<28} {:<13} {:<17} {:>6} {:>7} {:>5} {:>5} {:>5} {:>5} {:>5}",
+        "VARIANT", "VAD", "DENOISER", "RTF", "SPEECH%", "SOFT", "HARD", "SWAL", "UTTS", "WALL"
+    );
+    println!("{}", "-".repeat(104));
+    for r in reports {
+        println!(
+            "{:<28} {:<13} {:<17} {:>6.3} {:>6.1}% {:>5} {:>5} {:>5} {:>5} {:>4}ms",
+            r.label,
+            r.vad,
+            r.denoiser,
+            r.rtf,
+            r.speech_ratio * 100.0,
+            r.soft_pause_count,
+            r.hard_cancel_count,
+            r.backchannel_swallowed_count,
+            r.utterances.len(),
+            r.wall_time_ms,
+        );
+    }
+    for r in reports {
+        if !r.utterances.is_empty() {
+            println!("\n[{}] utterances ({}):", r.label, r.utterances.len());
+            for u in &r.utterances {
+                println!(
+                    "  @{}ms [{} speech={}ms sv={:?}ms pred={:?}/{:?} swallowed={}] {:?}",
+                    u.at_ms,
+                    u.engine,
+                    u.speech_ms,
+                    u.sensevoice_ms,
+                    u.turn_pred_prob,
+                    u.turn_pred_decision,
+                    u.swallowed_as_backchannel,
+                    u.text
+                );
+            }
+        }
+    }
 }
 
 async fn handle_http_connection(
@@ -509,6 +770,111 @@ fn main() {
                 cfg.hard_silence_ms,
                 OUTPUT_SAMPLE_RATE_HZ
             );
+        }
+        RunMode::Replay(replay_args) => {
+            let wav = match load_wav_file_16k(&replay_args.wav_path) {
+                Ok(w) => w,
+                Err(err) => {
+                    eprintln!("agent-react voice-media replay error: {}", err);
+                    std::process::exit(1);
+                }
+            };
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
+
+            rt.block_on(async move {
+                let comps = load_speech_components(
+                    replay_args.compare || replay_args.vad_override == Some(VadEngineKind::TenVad),
+                    replay_args.json,
+                );
+                let td_url = replay_args.turn_detector_url.clone().or_else(|| {
+                    env::var("TURN_DETECTOR_URL")
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                });
+                let td_client = td_url.map(|u| DualTurnDetectorClient::new(reqwest::Client::new(), Some(u)));
+
+                let opts = ReplayOptions {
+                    asr_mode: replay_args.asr_mode,
+                    is_pstn: replay_args.is_pstn,
+                    simulate_speaking: replay_args.simulate_speaking,
+                    last_assistant_text: replay_args.last_assistant_text.clone(),
+                    trailing_silence_ms: 800,
+                };
+
+                let mut variants: Vec<(String, AsrPipelineFactory)> = Vec::new();
+                if replay_args.compare {
+                    let mut vads: Vec<Option<Arc<SileroVadFactory>>> = Vec::new();
+                    if let Some(ref s) = comps.silero_vad {
+                        vads.push(Some(s.clone()));
+                    }
+                    if let Some(ref t) = comps.ten_vad {
+                        vads.push(Some(t.clone()));
+                    }
+                    if vads.is_empty() {
+                        vads.push(None);
+                    }
+                    let mut scopes = vec![DenoiserScope::Off];
+                    if comps.gtcrn_denoiser.is_some() {
+                        scopes.push(DenoiserScope::VadOnly);
+                        scopes.push(DenoiserScope::VadAndAsr);
+                    }
+                    for vad in vads {
+                        for &scope in &scopes {
+                            let factory = AsrPipelineFactory::new(
+                                comps.default_mode,
+                                vad.clone(),
+                                comps.streaming_asr.clone(),
+                                comps.offline_asr.clone(),
+                            )
+                            .with_denoiser(comps.gtcrn_denoiser.clone(), scope);
+                            let label = format!("{}+{}", factory.vad_name(), scope.as_str());
+                            variants.push((label, factory));
+                        }
+                    }
+                } else {
+                    let selected_vad = replay_args.vad_override.unwrap_or_else(|| {
+                        VadEngineKind::parse(
+                            &env::var("VOICE_VAD_BACKEND").unwrap_or_else(|_| "silero".to_string()),
+                        )
+                    });
+                    let selected_scope = replay_args.denoiser_override.unwrap_or_else(|| {
+                        DenoiserScope::parse(
+                            &env::var("VOICE_DENOISER_SCOPE").unwrap_or_else(|_| "off".to_string()),
+                        )
+                    });
+                    let vad_factory = match selected_vad {
+                        VadEngineKind::TenVad => comps.ten_vad.or(comps.silero_vad),
+                        VadEngineKind::SileroV5 => comps.silero_vad,
+                    };
+                    let factory = AsrPipelineFactory::new(
+                        comps.default_mode,
+                        vad_factory,
+                        comps.streaming_asr,
+                        comps.offline_asr,
+                    )
+                    .with_denoiser(comps.gtcrn_denoiser, selected_scope);
+                    let label = format!("{}+{}", factory.vad_name(), factory.denoiser_name());
+                    variants.push((label, factory));
+                }
+
+                let mut reports = Vec::with_capacity(variants.len());
+                for (label, factory) in variants {
+                    let report = run_offline_replay(
+                        label,
+                        &wav,
+                        &factory,
+                        td_client.as_ref(),
+                        &opts,
+                    )
+                    .await;
+                    reports.push(report);
+                }
+                print_replay_reports(&reports, replay_args.json);
+            });
         }
         RunMode::Serve {
             bind_addr,

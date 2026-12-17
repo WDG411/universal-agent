@@ -1,4 +1,4 @@
-//! Silero VAD v5 implementation of `AcousticVad` via `SherpaRuntime`.
+//! Neural VAD implementation (`Silero VAD v5` & `TEN-VAD`) of `AcousticVad` via `SherpaRuntime`.
 
 use std::ffi::CString;
 use std::os::raw::{c_float, c_int, c_void};
@@ -14,8 +14,33 @@ use crate::vad::AcousticVad;
 
 const INV_I16_SCALE: f32 = 1.0 / 32768.0;
 
+/// Supported neural VAD backends under `sherpa-onnx`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VadEngineKind {
+    #[default]
+    SileroV5,
+    TenVad,
+}
+
+impl VadEngineKind {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ten" | "ten-vad" | "ten_vad" => Self::TenVad,
+            _ => Self::SileroV5,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SileroV5 => "silero-vad-v5",
+            Self::TenVad => "ten-vad",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SileroVadConfig {
+    pub kind: VadEngineKind,
     pub model_path: PathBuf,
     pub threshold: f32,
     pub min_silence_duration: f32,
@@ -29,6 +54,7 @@ pub struct SileroVadConfig {
 impl SileroVadConfig {
     pub fn new(model_path: PathBuf) -> Self {
         Self {
+            kind: VadEngineKind::SileroV5,
             model_path,
             threshold: 0.45,
             min_silence_duration: 0.10,
@@ -39,9 +65,24 @@ impl SileroVadConfig {
             num_threads: 1,
         }
     }
+
+    /// Creates a `TEN-VAD` configuration using its standard 256-sample (16ms @ 16kHz) window.
+    pub fn new_ten_vad(model_path: PathBuf) -> Self {
+        Self {
+            kind: VadEngineKind::TenVad,
+            model_path,
+            threshold: 0.50,
+            min_silence_duration: 0.10,
+            min_speech_duration: 0.12,
+            max_speech_duration: 20.0,
+            window_size: 256,
+            sample_rate: 16_000,
+            num_threads: 1,
+        }
+    }
 }
 
-/// Factory creating isolated per-session `SileroVadV5` instances (each owns its LSTM state).
+/// Factory creating isolated per-session neural VAD instances (Silero v5 or TEN-VAD).
 pub struct SileroVadFactory {
     runtime: Arc<SherpaRuntime>,
     cfg: SileroVadConfig,
@@ -51,7 +92,8 @@ impl SileroVadFactory {
     pub fn new(runtime: Arc<SherpaRuntime>, cfg: SileroVadConfig) -> Result<Self, String> {
         if !cfg.model_path.is_file() {
             return Err(format!(
-                "Silero VAD model not found: {}",
+                "{} model not found: {}",
+                cfg.kind.as_str(),
                 cfg.model_path.display()
             ));
         }
@@ -65,46 +107,87 @@ impl SileroVadFactory {
         &self.cfg.model_path
     }
 
+    pub fn backend_kind(&self) -> VadEngineKind {
+        self.cfg.kind
+    }
+
+    pub fn backend_name(&self) -> &'static str {
+        self.cfg.kind.as_str()
+    }
+
     pub fn create_session(&self) -> Result<SileroVadV5, String> {
         let model_c = CString::new(self.cfg.model_path.to_string_lossy().as_bytes())
-            .map_err(|_| "invalid silero model path")?;
+            .map_err(|_| "invalid VAD model path")?;
         let provider_c = CString::new("cpu").map_err(|_| "invalid provider")?;
 
+        let zero_silero = SherpaOnnxSileroVadModelConfig {
+            model: ptr::null(),
+            threshold: 0.0,
+            min_silence_duration: 0.0,
+            min_speech_duration: 0.0,
+            window_size: 0,
+            max_speech_duration: 0.0,
+            _pad: 0,
+        };
+        let zero_ten = SherpaOnnxTenVadModelConfig {
+            model: ptr::null(),
+            threshold: 0.0,
+            min_silence_duration: 0.0,
+            min_speech_duration: 0.0,
+            window_size: 0,
+            max_speech_duration: 0.0,
+            _pad: 0,
+        };
+
+        let (silero_vad, ten_vad, min_window) = match self.cfg.kind {
+            VadEngineKind::SileroV5 => (
+                SherpaOnnxSileroVadModelConfig {
+                    model: model_c.as_ptr(),
+                    threshold: self.cfg.threshold as c_float,
+                    min_silence_duration: self.cfg.min_silence_duration as c_float,
+                    min_speech_duration: self.cfg.min_speech_duration as c_float,
+                    window_size: self.cfg.window_size as c_int,
+                    max_speech_duration: self.cfg.max_speech_duration as c_float,
+                    _pad: 0,
+                },
+                zero_ten,
+                512usize,
+            ),
+            VadEngineKind::TenVad => (
+                zero_silero,
+                SherpaOnnxTenVadModelConfig {
+                    model: model_c.as_ptr(),
+                    threshold: self.cfg.threshold as c_float,
+                    min_silence_duration: self.cfg.min_silence_duration as c_float,
+                    min_speech_duration: self.cfg.min_speech_duration as c_float,
+                    window_size: self.cfg.window_size as c_int,
+                    max_speech_duration: self.cfg.max_speech_duration as c_float,
+                    _pad: 0,
+                },
+                256usize,
+            ),
+        };
+
         let vad_cfg = SherpaOnnxVadModelConfig {
-            silero_vad: SherpaOnnxSileroVadModelConfig {
-                model: model_c.as_ptr(),
-                threshold: self.cfg.threshold as c_float,
-                min_silence_duration: self.cfg.min_silence_duration as c_float,
-                min_speech_duration: self.cfg.min_speech_duration as c_float,
-                window_size: self.cfg.window_size as c_int,
-                max_speech_duration: self.cfg.max_speech_duration as c_float,
-                _pad: 0,
-            },
+            silero_vad,
             sample_rate: self.cfg.sample_rate as c_int,
             num_threads: self.cfg.num_threads as c_int,
             provider: provider_c.as_ptr(),
             debug: 0,
             _pad: 0,
-            ten_vad: SherpaOnnxTenVadModelConfig {
-                model: ptr::null(),
-                threshold: 0.0,
-                min_silence_duration: 0.0,
-                min_speech_duration: 0.0,
-                window_size: 0,
-                max_speech_duration: 0.0,
-                _pad: 0,
-            },
+            ten_vad,
         };
 
         let ptr = unsafe { (self.runtime.create_vad)(&vad_cfg, 30.0) };
         if ptr.is_null() {
             return Err(format!(
-                "SherpaOnnxCreateVoiceActivityDetector returned NULL for {}",
+                "SherpaOnnxCreateVoiceActivityDetector returned NULL for {} ({})",
+                self.cfg.kind.as_str(),
                 self.cfg.model_path.display()
             ));
         }
 
-        let window_size = self.cfg.window_size.max(512) as usize;
+        let window_size = (self.cfg.window_size.max(min_window as i32)) as usize;
         Ok(SileroVadV5 {
             runtime: self.runtime.clone(),
             handle: ptr,
@@ -116,7 +199,7 @@ impl SileroVadFactory {
     }
 }
 
-/// Stateful per-session Silero VAD v5 detector implementing `AcousticVad`.
+/// Stateful per-session neural VAD detector (Silero VAD v5 or TEN-VAD) implementing `AcousticVad`.
 pub struct SileroVadV5 {
     runtime: Arc<SherpaRuntime>,
     handle: *const c_void,
@@ -181,5 +264,21 @@ impl AcousticVad for SileroVadV5 {
             (self.runtime.vad_clear)(self.handle);
             (self.runtime.vad_reset)(self.handle);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vad_engine_kind_parses_silero_and_ten_vad_configs() {
+        assert_eq!(VadEngineKind::parse("silero"), VadEngineKind::SileroV5);
+        assert_eq!(VadEngineKind::parse("ten"), VadEngineKind::TenVad);
+        assert_eq!(VadEngineKind::parse("ten-vad"), VadEngineKind::TenVad);
+
+        let ten_cfg = SileroVadConfig::new_ten_vad(PathBuf::from("/tmp/ten-vad.onnx"));
+        assert_eq!(ten_cfg.kind, VadEngineKind::TenVad);
+        assert_eq!(ten_cfg.window_size, 256);
     }
 }

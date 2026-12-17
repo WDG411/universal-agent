@@ -30,6 +30,38 @@ fn parses_check_and_serve_cli_modes() {
             max_requests: Some(4),
         }
     );
+
+    let replay = parse_cli_args(&[
+        String::from("voice-media"),
+        String::from("--replay"),
+        String::from("/tmp/sample.wav"),
+        String::from("--compare"),
+        String::from("--simulate-speaking"),
+        String::from("--pstn"),
+        String::from("--vad"),
+        String::from("ten-vad"),
+        String::from("--denoiser"),
+        String::from("vad_only"),
+        String::from("--last-assistant"),
+        String::from("请问您的手机号是多少？"),
+        String::from("--json"),
+    ])
+    .unwrap();
+    assert_eq!(
+        replay,
+        RunMode::Replay(ReplayCliArgs {
+            wav_path: PathBuf::from("/tmp/sample.wav"),
+            compare: true,
+            vad_override: Some(VadEngineKind::TenVad),
+            denoiser_override: Some(DenoiserScope::VadOnly),
+            asr_mode: None,
+            simulate_speaking: true,
+            is_pstn: true,
+            turn_detector_url: None,
+            last_assistant_text: Some(String::from("请问您的手机号是多少？")),
+            json: true,
+        })
+    );
 }
 
 #[test]
