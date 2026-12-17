@@ -214,13 +214,14 @@ fun FlFormSheet(
         containerColor = LocalSemanticColors.current.cardSurface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 20.dp),
-        ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 20.dp),
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -323,6 +324,16 @@ fun FlFormSheet(
                     }
                     Text(confirmLabel, fontWeight = FontWeight.SemiBold)
                 }
+            }
+            }
+
+            val appFeedback = LocalAppFeedback.current
+            if (appFeedback != null) {
+                AppMessageHost(
+                    controller = appFeedback,
+                    applySystemBarPadding = false,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
             }
         }
     }

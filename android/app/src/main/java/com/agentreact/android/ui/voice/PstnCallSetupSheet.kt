@@ -55,10 +55,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.contacts.DeviceContactsRepository
-import com.agentreact.android.ui.theme.AppSnackbarHost
+import com.agentreact.android.ui.theme.AppMessageHost
 import com.agentreact.android.ui.theme.FlInnerShape
 import com.agentreact.android.ui.theme.FlPillShape
 import com.agentreact.android.ui.theme.FlTonalCard
+import com.agentreact.android.ui.theme.LocalAppFeedback
 import com.agentreact.android.ui.theme.LocalSemanticColors
 import com.agentreact.android.ui.theme.rememberAppFeedbackController
 import com.agentreact.android.voice.PstnMonitorUiState
@@ -127,7 +128,8 @@ fun PstnCallSetupSheet(
         },
     )
     val semantics = LocalSemanticColors.current
-    val sheetFeedback = rememberAppFeedbackController()
+    val fallbackFeedback = rememberAppFeedbackController()
+    val sheetFeedback = LocalAppFeedback.current ?: fallbackFeedback
 
     val draft = uiState.setupDraft
     val hasDraftOrProposal = draft.hasContent || uiState.pendingProposal != null
@@ -542,10 +544,10 @@ fun PstnCallSetupSheet(
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
-            AppSnackbarHost(
+            AppMessageHost(
                 controller = sheetFeedback,
                 applySystemBarPadding = false,
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier.align(Alignment.TopCenter),
             )
         }
     }

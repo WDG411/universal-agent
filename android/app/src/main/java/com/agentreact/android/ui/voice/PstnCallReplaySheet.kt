@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -63,11 +64,13 @@ import com.agentreact.android.core.audio.PstnRecordingPlayerController
 import com.agentreact.android.core.audio.formatPlaybackSpeed
 import com.agentreact.android.core.audio.formatRecordingClock
 import com.agentreact.android.core.network.PstnCallReplayEvent
+import com.agentreact.android.ui.theme.AppMessageHost
 import com.agentreact.android.ui.theme.AppMonoTypography
 import com.agentreact.android.ui.theme.FlInnerShape
 import com.agentreact.android.ui.theme.FlPillShape
 import com.agentreact.android.ui.theme.FlTagPill
 import com.agentreact.android.ui.theme.FlTonalCard
+import com.agentreact.android.ui.theme.LocalAppFeedback
 import com.agentreact.android.ui.theme.LocalSemanticColors
 import com.agentreact.android.voice.PstnCallStateReducer
 
@@ -132,12 +135,15 @@ fun PstnCallReplaySheet(
         containerColor = LocalSemanticColors.current.cardSurface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.88f)
                 .navigationBarsPadding(),
         ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+            ) {
             // 顶部标题栏
             Row(
                 modifier = Modifier
@@ -336,6 +342,16 @@ fun PstnCallReplaySheet(
                 onSeekRelative = controller::seekRelative,
                 onCycleSpeed = controller::cycleSpeed,
             )
+            }
+
+            val appFeedback = LocalAppFeedback.current
+            if (appFeedback != null) {
+                AppMessageHost(
+                    controller = appFeedback,
+                    applySystemBarPadding = false,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
+            }
         }
     }
 }

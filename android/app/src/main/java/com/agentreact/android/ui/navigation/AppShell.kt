@@ -35,7 +35,7 @@ import com.agentreact.android.core.audio.LocalPstnPlayback
 import com.agentreact.android.core.network.ThemeMode
 import com.agentreact.android.ui.chat.ChatIntent
 import com.agentreact.android.ui.theme.AgentVoiceTheme
-import com.agentreact.android.ui.theme.AppSnackbarHost
+import com.agentreact.android.ui.theme.AppMessageHost
 import com.agentreact.android.ui.theme.LocalAppFeedback
 import com.agentreact.android.ui.theme.LocalOnToggleTheme
 import com.agentreact.android.ui.theme.LocalSemanticColors
@@ -242,9 +242,9 @@ fun AppShell(viewModel: AppShellViewModel) {
                     prefs = prefs,
                     onLoginRequested = { activePage = WorkspacePage.CHAT },
                 )
-                AppSnackbarHost(
+                AppMessageHost(
                     controller = appFeedback,
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                    modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
             return@CompositionLocalProvider
@@ -382,9 +382,9 @@ fun AppShell(viewModel: AppShellViewModel) {
 
             PstnCallReplaySheet(controller = viewModel.pstnRecordingController)
 
-            AppSnackbarHost(
+            AppMessageHost(
                 controller = appFeedback,
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier.align(Alignment.TopCenter),
             )
         }
         }
