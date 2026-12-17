@@ -355,6 +355,44 @@ async fn settle_and_commit_turn(
     decision
 }
 
+/// Returns `true` when the remote party's very first PSTN utterance after answer is just
+/// a short pickup greeting ("喂/嗯/你好/谁啊/Yeah/Hello") rather than substantive speech,
+/// so the user's configured outbound `opening_line` is still spoken verbatim instead of
+/// letting the LLM improvise a different opener.
+pub(crate) fn is_pstn_pickup_greeting(text: &str) -> bool {
+    let norm: String = text
+        .chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(|ch| ch.to_lowercase())
+        .collect();
+    if norm.is_empty() || norm.chars().count() > 6 {
+        return false;
+    }
+    matches!(
+        norm.as_str(),
+        "喂" | "喂喂"
+            | "喂你好"
+            | "喂您好"
+            | "你好"
+            | "您好"
+            | "嗯"
+            | "嗯嗯"
+            | "啊"
+            | "哎"
+            | "唉"
+            | "谁啊"
+            | "谁呀"
+            | "哪位"
+            | "请问哪位"
+            | "hello"
+            | "hi"
+            | "hey"
+            | "yeah"
+            | "yes"
+            | "allo"
+    )
+}
+
 pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHandle<()> {
     let TurnExecutorDeps {
         room_name,
@@ -372,6 +410,7 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
     tokio::spawn(async move {
         let mut turn_counter: u64 = 1;
         let mut valid_user_turns: u64 = 0;
+        let mut opening_delivered = false;
         let mut active_turn_handle: Option<tokio::task::JoinHandle<()>> = None;
 
         while let Some(trigger) = tokio::select! {
@@ -390,10 +429,15 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
                     if cleaned.is_empty() {
                         continue;
                     }
-                    let (is_pstn_call, sys_override, skip) = {
+                    let (is_pstn_call, sys_override, configured_opening, skip) = {
                         let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
                         if st.human_takeover || st.is_pstn_audio_gated() {
-                            (st.is_pstn_call(), st.system_prompt_override.clone(), true)
+                            (
+                                st.is_pstn_call(),
+                                st.system_prompt_override.clone(),
+                                st.opening_line.clone(),
+                                true,
+                            )
                         } else {
                             if from_client_text_turn {
                                 st.client_asr_active = true;
@@ -410,19 +454,55 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
                             };
                             let prompt =
                                 merge_whisper_hints_into_prompt(st.system_prompt_override.clone(), &hints);
-                            (st.is_pstn_call(), prompt, dup)
+                            (
+                                st.is_pstn_call(),
+                                prompt,
+                                st.opening_line.clone(),
+                                dup,
+                            )
                         }
                     };
                     if skip {
                         continue;
                     }
-                    valid_user_turns += 1;
-                    TurnMode::Chat {
-                        user_text: cleaned,
-                        is_first_valid_turn: valid_user_turns == 1,
-                        is_pstn_call,
-                        system_prompt_override: sys_override,
-                        metrics,
+                    // If outbound PSTN call has an explicit opening_line that hasn't been spoken yet,
+                    // and the callee's first sound is just a pickup "喂/嗯/你好/Yeah", deliver the
+                    // configured opening line verbatim instead of discarding it.
+                    if is_pstn_call
+                        && valid_user_turns == 0
+                        && !opening_delivered
+                        && !from_client_text_turn
+                        && is_pstn_pickup_greeting(&cleaned)
+                    {
+                        if let Some(opening_text) = configured_opening
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                        {
+                            opening_delivered = true;
+                            valid_user_turns += 1;
+                            TurnMode::DirectOpening {
+                                opening_text,
+                                is_pstn_call: true,
+                            }
+                        } else {
+                            valid_user_turns += 1;
+                            TurnMode::Chat {
+                                user_text: cleaned,
+                                is_first_valid_turn: valid_user_turns == 1,
+                                is_pstn_call,
+                                system_prompt_override: sys_override,
+                                metrics,
+                            }
+                        }
+                    } else {
+                        valid_user_turns += 1;
+                        TurnMode::Chat {
+                            user_text: cleaned,
+                            is_first_valid_turn: valid_user_turns == 1,
+                            is_pstn_call,
+                            system_prompt_override: sys_override,
+                            metrics,
+                        }
                     }
                 }
                 TurnTrigger::OpeningLine { text } => {
@@ -434,14 +514,15 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
                         .lock()
                         .map(|s| {
                             (
-                                s.human_takeover || s.is_pstn_audio_gated() || s.remote_speech_started,
+                                s.human_takeover || s.is_pstn_audio_gated(),
                                 s.is_pstn_call(),
                             )
                         })
                         .unwrap_or((false, false));
-                    if blocked || valid_user_turns > 0 {
+                    if blocked || valid_user_turns > 0 || opening_delivered {
                         continue;
                     }
+                    opening_delivered = true;
                     TurnMode::DirectOpening {
                         opening_text: cleaned,
                         is_pstn_call,
@@ -1055,5 +1136,16 @@ mod tests {
         assert_eq!(greet_dec.user_text_to_commit.as_deref(), Some("你好"));
         assert!(greet_dec.assistant_text_to_commit.is_empty());
         assert_eq!(greet_dec.barge_in_outcome, "hard_cancel_before_audio");
+    }
+
+    #[test]
+    fn pstn_pickup_greeting_matches_short_answer_words_only() {
+        assert!(is_pstn_pickup_greeting("喂。"));
+        assert!(is_pstn_pickup_greeting("喂？你好"));
+        assert!(is_pstn_pickup_greeting("嗯"));
+        assert!(is_pstn_pickup_greeting("Yeah."));
+        assert!(is_pstn_pickup_greeting("谁啊？"));
+        assert!(!is_pstn_pickup_greeting("喂，我是顺丰快递，你家有人吗？"));
+        assert!(!is_pstn_pickup_greeting("为什么你的开场白是这个"));
     }
 }

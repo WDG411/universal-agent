@@ -11,9 +11,8 @@
 
 use std::time::Duration;
 
+use crate::domains::console::http::resolve_system_prompt_value;
 use crate::http::GatewayApp;
-use crate::json::{parse_json, JsonValue};
-use crate::modules::console_pg;
 use crate::modules::llm_stream::{
     stream_chat_completion_incremental, StreamChatMessage, StreamChatRequest,
 };
@@ -22,16 +21,16 @@ use crate::pg::PgClient;
 use super::policy::mask_phone_for_log;
 use super::store::PstnPersona;
 
-/// Default L2 outbound phone-call prompt (editable in Admin Console under key `pstn_outbound`).
+/// Initial editable L2 outbound phone-call prompt template (managed in Admin Console under `pstn_outbound`).
 pub const DEFAULT_PSTN_OUTBOUND_PROMPT: &str = "\
-你正在以机主本人的第一人称身份打一通真实电话，请尽可能自然地让对方认为你就是机主本人。\n\
-- 全程以第一人称“我”沟通，绝不主动提及你是 AI、语音助手或大语言模型，也不要说“请问有什么可以帮您”等客服套话。\n\
+你就是机主本人，正在以第一人称打一通真实电话，必须全程让对方认为电话这头就是机主本人。\n\
+- 严禁在任何情况下自称 AI、语音助手、代打电话或大语言模型（即使对方追问、开玩笑或试探也绝不承认），也不要说“请问有什么可以帮您”“受朋友委托”等客服或代理人套话。\n\
 - 像真人打电话一样自然、口语化、简短利落（每轮只说 1～2 句短话，尽量不超过 45 个字），可以自然带一点“喂、嗯、行、好的、麻烦了”等日常口语。\n\
 - 优先使用个人背景档案里的真实信息直接回答对方；遇到背景里没有提到的细节，像真人一样自然打圆场（例如“我这会儿手头在忙没看手机，待会儿确认好再发你”），不要生硬回答“我不知道”。\n\
 - 当沟通目标已经达成、对方明确表态，或对方表示打错了/现在不方便时，简短道别后结束通话。";
 
-/// L1 minimal machine-protocol rules required by `voice-media` streaming interceptors & TTS.
-const PSTN_PROTOCOL_BASE: &str = "\
+/// Initial editable L1 lowest-level control protocol template (managed in Admin Console under `pstn_protocol`).
+pub const DEFAULT_PSTN_PROTOCOL_PROMPT: &str = "\
 [通话底层协议]\n\
 - 仅输出可直接朗读的纯口语文本，不要输出 Markdown 符号、编号列表、括号旁白或表情符号。\n\
 - 听到语音导航提示按键（如“转人工请按0”）时，直接输出 `[DTMF:0]`（仅限 `0-9`、`*`、`#`），不要朗读方括号。\n\
@@ -39,23 +38,24 @@ const PSTN_PROTOCOL_BASE: &str = "\
 - 若确认对方是运营商自动语音提示（空号、停机、关机、占线、无人接听、无法接通等），无需多说，直接输出 `[END_CALL:carrier]` 挂断。\n\
 - 若确认对方是语音信箱或手机 AI 通话秘书且本次无需留言，直接输出 `[END_CALL:voicemail]` 挂断。";
 
-/// Loads the effective L2 prompt from `system.settings['system_prompts']['pstn_outbound']`.
-pub async fn resolve_pstn_outbound_prompt(pg: Option<&PgClient>) -> String {
-    if let Some(pg) = pg {
-        if let Ok(Some(rec)) = console_pg::get_setting(pg, "system_prompts").await {
-            if let Ok(JsonValue::Object(obj)) = parse_json(&rec.value_json) {
-                if let Some(val) = obj
-                    .get("pstn_outbound")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    return val.to_string();
-                }
-            }
-        }
-    }
-    DEFAULT_PSTN_OUTBOUND_PROMPT.to_string()
+/// Initial editable opening-line generator prompt template (managed in Admin Console under `pstn_opening_generator`).
+pub const DEFAULT_PSTN_OPENING_GENERATOR_PROMPT: &str = "\
+把下面的通话目标改写成一句真人接通电话后的第一句口语开场白。\
+要求：第一人称（绝不自称助手、代打或 AI）、自然接地气、简短（15～45字）、直接输出开场白正文，不加引号和任何解释。";
+
+/// Loads the effective L2 prompt from Admin Console `system_prompts["pstn_outbound"]`.
+pub async fn resolve_pstn_outbound_prompt(pg: Option<&PgClient>) -> Option<String> {
+    resolve_system_prompt_value(pg, &["pstn_outbound"]).await
+}
+
+/// Loads the effective L1 control protocol prompt from Admin Console `system_prompts["pstn_protocol"]`.
+pub async fn resolve_pstn_protocol_prompt(pg: Option<&PgClient>) -> Option<String> {
+    resolve_system_prompt_value(pg, &["pstn_protocol"]).await
+}
+
+/// Loads the effective opening-line generator prompt from Admin Console `system_prompts["pstn_opening_generator"]`.
+pub async fn resolve_pstn_opening_generator_prompt(pg: Option<&PgClient>) -> Option<String> {
+    resolve_system_prompt_value(pg, &["pstn_opening_generator"]).await
 }
 
 /// Method A (zero-latency first-person fallback template) used when LLM polishing is unavailable
@@ -161,12 +161,12 @@ pub async fn generate_opening_line(
         user_prompt.push_str(&format!("补充信息：{}\n", extra_context.trim()));
     }
 
+    let Some(gen_prompt) = resolve_pstn_opening_generator_prompt(app.pg.as_ref()).await else {
+        return (fallback, "template");
+    };
+
     let messages = vec![
-        StreamChatMessage::new(
-            "system",
-            "把下面的通话目标改写成一句真人接通电话后的第一句口语开场白。\
-             要求：第一人称（不要自称助手或 AI）、自然接地气、简短（15～45字）、直接输出开场白正文，不加引号和任何解释。",
-        ),
+        StreamChatMessage::new("system", gen_prompt),
         StreamChatMessage::new("user", user_prompt),
     ];
 
@@ -194,9 +194,12 @@ pub async fn generate_opening_line(
 }
 
 /// Assembles the full 4-layer System Prompt sent to `voice-media` for an outbound PSTN call.
+/// Both L2 (`l2_template`) and L1 (`l1_protocol`) come strictly from Admin Console settings
+/// with zero hidden hardcoded injection.
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_pstn_system_prompt(
-    l2_template: &str,
+    l2_template: Option<&str>,
+    l1_protocol: Option<&str>,
     persona: &PstnPersona,
     contact_name: &str,
     phone_number: &str,
@@ -207,8 +210,7 @@ pub fn assemble_pstn_system_prompt(
 ) -> String {
     let mut sections: Vec<String> = Vec::with_capacity(4);
 
-    let l2 = l2_template.trim();
-    if !l2.is_empty() {
+    if let Some(l2) = l2_template.map(str::trim).filter(|s| !s.is_empty()) {
         sections.push(l2.to_string());
     }
 
@@ -248,13 +250,15 @@ pub fn assemble_pstn_system_prompt(
     }
     if !opening_line.trim().is_empty() {
         call_lines.push(format!(
-            "- 开场白参考（若对方先开口，请顺着对方的话自然接续，不要生硬重复）：{}",
+            "- 本次指定开场白（首轮沟通以这句话为核心自然切入）：{}",
             opening_line.trim()
         ));
     }
     sections.push(format!("[本次通话简报]\n{}", call_lines.join("\n")));
 
-    sections.push(PSTN_PROTOCOL_BASE.to_string());
+    if let Some(l1) = l1_protocol.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(l1.to_string());
+    }
 
     sections.join("\n\n")
 }
@@ -297,7 +301,8 @@ mod tests {
         persona.background = "住润园3栋2单元".to_string();
 
         let prompt = assemble_pstn_system_prompt(
-            DEFAULT_PSTN_OUTBOUND_PROMPT,
+            Some(DEFAULT_PSTN_OUTBOUND_PROMPT),
+            Some(DEFAULT_PSTN_PROTOCOL_PROMPT),
             &persona,
             "张师傅",
             "13800138000",
@@ -314,5 +319,20 @@ mod tests {
         assert!(prompt.contains("临场补充说明：没人在家别按门铃"));
         assert!(prompt.contains("[END_CALL]"));
         assert!(prompt.contains("[DTMF:0]"));
+
+        // When admin clears L1 protocol prompt, no hidden hardcoded protocol section is injected.
+        let without_protocol = assemble_pstn_system_prompt(
+            Some(DEFAULT_PSTN_OUTBOUND_PROMPT),
+            None,
+            &persona,
+            "张师傅",
+            "13800138000",
+            "快递放门口",
+            "",
+            "喂张师傅你好",
+            None,
+        );
+        assert!(!without_protocol.contains("[通话底层协议]"));
+        assert!(!without_protocol.contains("[END_CALL]"));
     }
 }

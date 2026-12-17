@@ -1,10 +1,91 @@
 use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::crypto::{parse_client_pubkey_header, unix_now_secs, wrap_optional_secret};
 use crate::http::{format_unix_iso, GatewayApp, HttpRequest, HttpResponse};
 use crate::http_aligned::require_admin;
 use crate::json::{json_opt_string, json_string, parse_json, JsonValue};
 use crate::modules::console_pg;
+use crate::pg::PgClient;
+
+const SYSTEM_PROMPTS_CACHE_TTL: Duration = Duration::from_secs(30);
+
+fn system_prompts_cache() -> &'static Mutex<Option<(Instant, Option<String>)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Option<String>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Immediately clears the in-process `system_prompts` cache after an admin update or reset.
+pub(crate) fn invalidate_system_prompts_cache() {
+    if let Ok(mut guard) = system_prompts_cache().lock() {
+        *guard = None;
+    }
+}
+
+/// Resolves an effective system prompt from the Admin Console `system_prompts` registry.
+///
+/// Semantics:
+/// - If an admin explicitly saved an override for `key` in `system.settings['system_prompts']`:
+///   - Non-empty string -> returns `Some(trimmed)`.
+///   - Empty string `""` (when `allow_empty` is enabled) -> returns `None` immediately so the
+///     admin's explicit clearing is strictly respected without silently re-injecting defaults.
+/// - Otherwise falls back to the editable initial template registered in `DEFAULT_SYSTEM_PROMPTS`.
+pub(crate) async fn resolve_system_prompt_value(
+    pg: Option<&PgClient>,
+    keys: &[&str],
+) -> Option<String> {
+    let raw_json = if let Some(pg) = pg {
+        let cached = system_prompts_cache()
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|(ts, _)| ts.elapsed() < SYSTEM_PROMPTS_CACHE_TTL);
+        if let Some((_, val)) = cached {
+            val
+        } else {
+            let fetched = console_pg::get_setting(pg, "system_prompts")
+                .await
+                .ok()
+                .flatten()
+                .map(|r| r.value_json);
+            if let Ok(mut guard) = system_prompts_cache().lock() {
+                *guard = Some((Instant::now(), fetched.clone()));
+            }
+            fetched
+        }
+    } else {
+        None
+    };
+
+    let overrides = raw_json
+        .as_deref()
+        .and_then(|raw| parse_json(raw).ok())
+        .and_then(|val| match val {
+            JsonValue::Object(obj) => Some(obj),
+            _ => None,
+        });
+
+    for key in keys {
+        if let Some(ref obj) = overrides {
+            if let Some(val) = obj.get(*key).and_then(|v| v.as_str()) {
+                let trimmed = val.trim();
+                return if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                };
+            }
+        }
+        if let Some(spec) = DEFAULT_SYSTEM_PROMPTS.iter().find(|s| s.key == *key) {
+            let trimmed = spec.default_content.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
 
 struct PromptDefaultSpec {
     key: &'static str,
@@ -28,17 +109,33 @@ const DEFAULT_SYSTEM_PROMPTS: &[PromptDefaultSpec] = &[
         key: "chitchat",
         name: "闲聊回复提示词",
         role: "chitchat",
-        description: "控制日常问候与轻量闲聊的回复风格",
+        description: "控制日常问候与轻量闲聊的回复风格（留空表示不注入）",
         default_content: "你是友好自然的助手，负责日常问候与轻量闲聊。回复简洁（1~3 句），不编造事实。",
-        allow_empty: false,
+        allow_empty: true,
     },
     PromptDefaultSpec {
         key: "normal",
         name: "通用助手提示词",
         role: "normal",
-        description: "控制正常分支的基础人设与回答原则，工具规范由引擎按需附加",
-        default_content: "你是通用助手，负责解答问题、制定计划并按需调用工具。\n关键信息缺失时先澄清；需要用户拍板或确认时调用 ask_human 提供清晰选项。",
-        allow_empty: false,
+        description: "控制正常文字对话分支的基础人设与回答原则，工具规范由引擎按需附加（留空表示不注入）",
+        default_content: "你是严谨、直接、乐于助人的通用助手，负责解答问题、制定计划并按需调用工具。\n关键信息缺失时先澄清；需要用户拍板或确认时调用 ask_human 提供清晰选项。",
+        allow_empty: true,
+    },
+    PromptDefaultSpec {
+        key: "voice",
+        name: "实时语音对话提示词",
+        role: "voice",
+        description: "控制普通实时语音通话的底层口语化回复约束（仅在未传自定义会话提示词时生效，代打电话独立使用代打电话提示词；留空表示不注入）",
+        default_content: "你正在与用户进行实时语音通话。请用自然、简洁、口语化的中文短句直接回答，不要输出 Markdown 标题、代码块、表格、星号或编号列表，控制在 1 到 3 句内说清重点。",
+        allow_empty: true,
+    },
+    PromptDefaultSpec {
+        key: "auto_title",
+        name: "会话自动标题提示词",
+        role: "auto_title",
+        description: "控制首轮对话结束后后台自动生成会话标题的系统提示词（留空表示不注入系统提示）",
+        default_content: "请为以下对话生成一个不超过16个字的中文简短标题。只输出标题本身，不要引号、句号或任何解释。",
+        allow_empty: true,
     },
     PromptDefaultSpec {
         key: "reviewer",
@@ -66,11 +163,27 @@ const DEFAULT_SYSTEM_PROMPTS: &[PromptDefaultSpec] = &[
     },
     PromptDefaultSpec {
         key: "pstn_outbound",
-        name: "代打电话人设提示词",
+        name: "代打电话人设提示词（L2）",
         role: "pstn_outbound",
-        description: "控制代打电话的通用第一人称语气与沟通习惯（与个人分身档案、本次目标及底层控制协议自动拼装）",
+        description: "控制代打电话的通用第一人称语气与沟通习惯（与个人分身档案、本次目标及底层控制协议拼装；留空表示不注入 L2 层）",
         default_content: crate::domains::pstn::prompt::DEFAULT_PSTN_OUTBOUND_PROMPT,
-        allow_empty: false,
+        allow_empty: true,
+    },
+    PromptDefaultSpec {
+        key: "pstn_protocol",
+        name: "代打电话底层控制协议（L1）",
+        role: "pstn_protocol",
+        description: "控制代打电话最底层的纯口语输出规则、[DTMF:X] 按键与 [END_CALL] 挂断协议指令（管理员可自由修改或留空关闭）",
+        default_content: crate::domains::pstn::prompt::DEFAULT_PSTN_PROTOCOL_PROMPT,
+        allow_empty: true,
+    },
+    PromptDefaultSpec {
+        key: "pstn_opening_generator",
+        name: "代打电话开场白生成提示词",
+        role: "pstn_opening_generator",
+        description: "当用户未手填开场白时，控制模型将通话目标润色为首句口语开场白的系统提示词（留空表示不调用润色直接使用模板）",
+        default_content: crate::domains::pstn::prompt::DEFAULT_PSTN_OPENING_GENERATOR_PROMPT,
+        allow_empty: true,
     },
 ];
 
@@ -515,6 +628,7 @@ impl GatewayApp {
             let actor_uid = principal.user_id.trim().parse::<i64>().ok();
             match console_pg::upsert_setting(pg, "system_prompts", &json_body, actor_uid).await {
                 Ok(rec) => {
+                    invalidate_system_prompts_cache();
                     if rec.updated_at > 0 {
                         updated_iso = Some(format_unix_iso(rec.updated_at));
                     }
@@ -559,6 +673,7 @@ impl GatewayApp {
         if let Some(ref pg) = self.pg {
             let actor_uid = principal.user_id.trim().parse::<i64>().ok();
             let _ = console_pg::upsert_setting(pg, "system_prompts", &json_body, actor_uid).await;
+            invalidate_system_prompts_cache();
         }
         HttpResponse::json(200, Self::format_prompt_item_json(spec, None, None))
     }

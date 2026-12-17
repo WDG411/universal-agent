@@ -23,6 +23,7 @@ use super::policy::{
 };
 use super::prompt::{
     assemble_pstn_system_prompt, generate_opening_line, resolve_pstn_outbound_prompt,
+    resolve_pstn_protocol_prompt,
 };
 use super::store::{
     append_call_event, count_recent_calls_for_rate_limit, insert_prepared_call,
@@ -453,8 +454,9 @@ impl GatewayApp {
             .unwrap_or("")
             .trim();
 
-        let (l2_template, persona, contact_opt) = tokio::join!(
+        let (l2_template, l1_protocol, persona, contact_opt) = tokio::join!(
             resolve_pstn_outbound_prompt(self.pg.as_ref()),
+            resolve_pstn_protocol_prompt(self.pg.as_ref()),
             self.load_user_pstn_persona(&principal.user_id, prop.persona_id.as_deref()),
             async {
                 match (self.pg.as_ref(), principal.user_id.trim().parse::<i64>()) {
@@ -470,7 +472,8 @@ impl GatewayApp {
             .as_ref()
             .map(|c| (c.relationship.as_str(), c.notes.as_str()));
         let sys_prompt = assemble_pstn_system_prompt(
-            &l2_template,
+            l2_template.as_deref(),
+            l1_protocol.as_deref(),
             &persona,
             &prop.contact_name,
             &prop.phone_number,

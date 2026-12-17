@@ -44,25 +44,23 @@ impl HistoryBudget {
     }
 }
 
-/// Default system prompt for standard text conversations when no custom prompt is configured.
-pub const DEFAULT_TEXT_SYSTEM_PROMPT: &str =
-    "你是严谨、直接、乐于助人的 AI 助手。请结合上下文准确回答用户问题，避免空泛套话。";
-
-/// Dedicated system prompt for real-time voice calls: enforces natural spoken phrasing
-/// without Markdown tables, code blocks, or long bullet lists so TTS sounds natural and fast.
-pub const VOICE_FAST_SYSTEM_PROMPT: &str =
-    "你正在与用户进行实时语音通话。请用自然、简洁、口语化的中文短句直接回答，不要输出 Markdown 标题、代码块、表格、星号或编号列表，控制在 1 到 3 句内说清重点。";
-
-/// Resolves the system prompt for a turn.
-/// Voice calls always prioritize `VOICE_FAST_SYSTEM_PROMPT` to protect TTS quality and TTFA.
-pub fn build_system_prompt(voice_mode: bool, custom_prompt: Option<&str>) -> String {
-    if voice_mode {
-        return VOICE_FAST_SYSTEM_PROMPT.to_string();
-    }
+/// Resolves the effective system prompt for a turn without any hardcoded overrides.
+///
+/// Priority:
+/// 1. Explicit per-turn `custom_prompt` (e.g. PSTN 4-layer prompt assembled from Console settings).
+/// 2. Admin-configured `configured_prompt` loaded from Console `system_prompts`.
+/// 3. `None` if neither is provided (or if an admin explicitly cleared the prompt).
+pub fn build_system_prompt(
+    custom_prompt: Option<&str>,
+    configured_prompt: Option<&str>,
+) -> Option<String> {
     if let Some(custom) = custom_prompt.map(str::trim).filter(|s| !s.is_empty()) {
-        return custom.to_string();
+        return Some(custom.to_string());
     }
-    DEFAULT_TEXT_SYSTEM_PROMPT.to_string()
+    configured_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
 }
 
 /// Trims conversation history to stay within `budget`, always preserving leading `system`
@@ -115,17 +113,25 @@ pub fn trim_history_by_budget(
     system_msgs
 }
 
-/// Builds a compact two-message prompt for automatic short conversation title generation.
-pub fn build_auto_title_messages(user_text: &str, assistant_text: &str) -> Vec<ContextMessage> {
+/// Builds a compact prompt for automatic short conversation title generation using the
+/// admin-configured `auto_title` system prompt (no hardcoded prompt text in `ai-runtime`).
+pub fn build_auto_title_messages(
+    system_prompt: &str,
+    user_text: &str,
+    assistant_text: &str,
+) -> Vec<ContextMessage> {
     let u: String = user_text.trim().chars().take(240).collect();
     let a: String = assistant_text.trim().chars().take(240).collect();
-    vec![
-        ContextMessage::new(
-            "system",
-            "请为以下对话生成一个不超过16个字的中文简短标题。只输出标题本身，不要引号、句号或任何解释。",
-        ),
-        ContextMessage::new("user", format!("用户：{}\n助手：{}", u, a)),
-    ]
+    let mut msgs = Vec::with_capacity(2);
+    let sys = system_prompt.trim();
+    if !sys.is_empty() {
+        msgs.push(ContextMessage::new("system", sys));
+    }
+    msgs.push(ContextMessage::new(
+        "user",
+        format!("用户：{}\n助手：{}", u, a),
+    ));
+    msgs
 }
 
 /// Cleans an LLM-generated conversation title (strips quotes, newlines, markdown, trailing punctuation)
@@ -178,16 +184,17 @@ mod tests {
     }
 
     #[test]
-    fn voice_prompt_overrides_custom_text_prompt() {
+    fn custom_prompt_takes_precedence_and_empty_yields_none() {
         assert_eq!(
-            build_system_prompt(true, Some("custom text prompt")),
-            VOICE_FAST_SYSTEM_PROMPT
+            build_system_prompt(Some("  pstn custom prompt  "), Some("voice prompt")),
+            Some("pstn custom prompt".to_string())
         );
         assert_eq!(
-            build_system_prompt(false, Some("  custom text prompt  ")),
-            "custom text prompt"
+            build_system_prompt(None, Some("  voice prompt  ")),
+            Some("voice prompt".to_string())
         );
-        assert_eq!(build_system_prompt(false, None), DEFAULT_TEXT_SYSTEM_PROMPT);
+        assert_eq!(build_system_prompt(Some("   "), Some("   ")), None);
+        assert_eq!(build_system_prompt(None, None), None);
     }
 
     #[test]

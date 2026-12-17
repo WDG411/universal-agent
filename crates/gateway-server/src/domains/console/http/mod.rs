@@ -8,6 +8,7 @@ mod milvus_control;
 mod tts_engines;
 mod users_roles;
 
+pub(crate) use mail_prompts::resolve_system_prompt_value;
 pub(crate) use tts_engines::is_tts_transition_active;
 
 use crate::pg::PgClient;

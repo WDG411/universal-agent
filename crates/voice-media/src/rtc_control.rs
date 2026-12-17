@@ -345,19 +345,17 @@ pub async fn handle_client_control_frame(
                 let tx = turn_tx.clone();
                 let cancel = session_cancel.clone();
                 tokio::spawn(async move {
-                    // Pure VAD silence window (zero keyword wordlists):
-                    // If the remote party remains silent for 1200ms after answer, deliver the
-                    // prepared opening line directly; if they speak first, let the full LLM reply
-                    // naturally with the opening intent in L4 context.
+                    // Brief media-path settle delay (250ms) so Bluetooth SCO / carrier audio is
+                    // open before speaking the configured outbound opening line; never cancelled
+                    // merely because the remote party said a brief pickup "喂/嗯".
                     tokio::select! {
                         _ = cancel.cancelled() => return,
-                        _ = tokio::time::sleep(Duration::from_millis(1200)) => {}
+                        _ = tokio::time::sleep(Duration::from_millis(250)) => {}
                     }
                     let should_speak = {
                         let st = st_ref.lock().unwrap_or_else(|e| e.into_inner());
                         st.pstn_gate.is_active()
                             && !st.human_takeover
-                            && !st.remote_speech_started
                             && st.asr_utterance_count == 0
                     };
                     if should_speak {

@@ -10,7 +10,7 @@ use super::recording_store::{
     list_call_events, mark_call_answered, PersistedCallEvent,
 };
 use super::store::PersistedCallItem;
-use super::summary::KICKOFF_NOTE_PREFIX;
+use super::summary::is_pstn_ui_card_message;
 
 pub(super) fn format_call_item_json(c: &PersistedCallItem) -> String {
     format!(
@@ -158,8 +158,7 @@ impl GatewayApp {
                     .filter(|m| {
                         let c = m.content.trim();
                         !c.is_empty()
-                            && !c.starts_with(KICKOFF_NOTE_PREFIX)
-                            && !c.starts_with("📋 【代打电话归档】")
+                            && !is_pstn_ui_card_message(c)
                             && (m.role == "user" || m.role == "assistant")
                     })
                     .collect();

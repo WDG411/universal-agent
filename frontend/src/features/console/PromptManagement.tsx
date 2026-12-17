@@ -13,9 +13,13 @@ const ROLE_LABELS: Record<SystemPromptRole, string> = {
   router: '意图路由',
   chitchat: '闲聊模型',
   normal: '通用模型',
+  voice: '实时语音',
+  auto_title: '自动标题',
   reviewer: '合规审核',
   document_repair: '解析修复',
   pstn_outbound: '代打电话',
+  pstn_protocol: '通话协议',
+  pstn_opening_generator: '开场白生成',
 };
 
 export function PromptManagement() {
@@ -165,7 +169,7 @@ export function PromptManagement() {
               const nextValue = event.target.value;
               setDrafts((prev) => ({ ...prev, [activeItem.key]: nextValue }));
             }}
-            placeholder={activeItem.allow_empty ? '在此输入规则说明或使用条款正文，留空表示不启用内联条款' : '请输入系统提示词内容'}
+            placeholder={activeItem.allow_empty ? '留空表示不注入该层提示词（管理员可随时恢复默认）' : '请输入系统提示词内容'}
             rows={14}
             className="min-h-[300px] w-full resize-y rounded-xl border border-outline-variant bg-surface-container-low p-3.5 font-mono text-[13px] leading-relaxed text-on-surface placeholder:text-on-surface-variant/65 transition-colors focus:border-primary focus:bg-surface-container-lowest focus:outline-none focus:ring-2 focus:ring-primary/20 dark:bg-surface-container dark:focus:bg-surface-container-high"
           />

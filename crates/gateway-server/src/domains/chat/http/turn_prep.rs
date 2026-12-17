@@ -1,11 +1,10 @@
 //! Chat/voice turn preparation (routing graph, model catalog, Redis memory, Milvus RAG, context
 //! window trimming) and asynchronous auto-title generation for [`GatewayApp`].
 
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
-
 use crate::auth::Role;
 use crate::conversations::ConversationError;
+use crate::domains::console::http::resolve_system_prompt_value;
+use crate::domains::pstn::summary::is_pstn_ui_card_message;
 use crate::http::{GatewayApp, HttpRequest, HttpResponse};
 use crate::json::parse_json;
 use crate::modules::llm_stream::{
@@ -14,42 +13,13 @@ use crate::modules::llm_stream::{
 
 use super::{PreparedChatTurn, TurnPersistMode, TurnPrepareContext};
 
-const SYSTEM_PROMPTS_CACHE_TTL: Duration = Duration::from_secs(30);
 const TURN_PREP_RECENT_MESSAGES_LIMIT: usize = 40;
 
-fn system_prompts_cache() -> &'static Mutex<Option<(Instant, Option<String>)>> {
-    static CACHE: OnceLock<Mutex<Option<(Instant, Option<String>)>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
-}
-
 async fn resolve_admin_system_prompt(
-    pg: &crate::pg::PgClient,
+    pg: Option<&crate::pg::PgClient>,
     voice_mode: bool,
     preferred_role: &str,
 ) -> Option<String> {
-    let raw_json = {
-        let cached = system_prompts_cache()
-            .lock()
-            .ok()
-            .and_then(|g| g.clone())
-            .filter(|(ts, _)| ts.elapsed() < SYSTEM_PROMPTS_CACHE_TTL);
-        if let Some((_, val)) = cached {
-            val
-        } else {
-            let fetched = crate::modules::console_pg::get_setting(pg, "system_prompts")
-                .await
-                .ok()
-                .flatten()
-                .map(|r| r.value_json);
-            if let Ok(mut guard) = system_prompts_cache().lock() {
-                *guard = Some((Instant::now(), fetched.clone()));
-            }
-            fetched
-        }
-    }?;
-    let crate::json::JsonValue::Object(obj) = parse_json(&raw_json).ok()? else {
-        return None;
-    };
     let candidates: &[&str] = if voice_mode {
         &["voice"]
     } else if preferred_role == "chitchat" {
@@ -57,17 +27,7 @@ async fn resolve_admin_system_prompt(
     } else {
         &["chat", "normal"]
     };
-    for key in candidates {
-        if let Some(val) = obj
-            .get(*key)
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return Some(val.to_string());
-        }
-    }
-    None
+    resolve_system_prompt_value(pg, candidates).await
 }
 
 impl GatewayApp {
@@ -274,12 +234,12 @@ impl GatewayApp {
                 .is_some();
             let admin_prompt_fut = async {
                 if !has_custom {
-                    if let Some(pg) = self.pg.as_ref() {
-                        resolve_admin_system_prompt(pg, voice_mode, &turn_state.preferred_role)
-                            .await
-                    } else {
-                        None
-                    }
+                    resolve_admin_system_prompt(
+                        self.pg.as_ref(),
+                        voice_mode,
+                        &turn_state.preferred_role,
+                    )
+                    .await
                 } else {
                     None
                 }
@@ -416,19 +376,25 @@ impl GatewayApp {
             let (admin_prompt, memories, rag_hits) =
                 tokio::join!(admin_prompt_fut, memories_fut, rag_fut);
 
-            let mut sys_prompt = if let Some(admin_p) = admin_prompt {
-                admin_p
-            } else {
-                ai_runtime::context::build_system_prompt(voice_mode, custom_system_prompt)
-            };
+            let mut sys_prompt = ai_runtime::context::build_system_prompt(
+                custom_system_prompt,
+                admin_prompt.as_deref(),
+            )
+            .unwrap_or_default();
             if !memories.is_empty() {
-                sys_prompt.push_str("\n\n[用户长期记忆]\n");
+                if !sys_prompt.is_empty() {
+                    sys_prompt.push_str("\n\n");
+                }
+                sys_prompt.push_str("[用户长期记忆]\n");
                 for (k, v) in memories.into_iter().take(6) {
                     sys_prompt.push_str(&format!("- {}: {}\n", k, v));
                 }
             }
             if !rag_hits.is_empty() {
-                sys_prompt.push_str("\n\n[参考知识库片段]\n");
+                if !sys_prompt.is_empty() {
+                    sys_prompt.push_str("\n\n");
+                }
+                sys_prompt.push_str("[参考知识库片段]\n");
                 for (idx, hit) in rag_hits.iter().enumerate() {
                     sys_prompt.push_str(&format!(
                         "[{}] (score={:.2}) {}\n",
@@ -438,9 +404,14 @@ impl GatewayApp {
                     ));
                 }
             }
-            ctx_messages.push(ai_runtime::context::ContextMessage::new("system", sys_prompt));
+            if !sys_prompt.trim().is_empty() {
+                ctx_messages.push(ai_runtime::context::ContextMessage::new("system", sys_prompt));
+            }
         }
         for m in raw_messages {
+            if is_pstn_ui_card_message(&m.content) {
+                continue;
+            }
             ctx_messages.push(ai_runtime::context::ContextMessage::new(m.role, m.content));
         }
         if matches!(ctx.persist_mode, TurnPersistMode::DryRunWarmup) {
@@ -503,13 +474,7 @@ impl GatewayApp {
         if user_text.trim().is_empty() || assistant_text.trim().is_empty() {
             return;
         }
-        let title_messages: Vec<StreamChatMessage> =
-            ai_runtime::context::build_auto_title_messages(user_text, assistant_text)
-                .into_iter()
-                .map(|m| StreamChatMessage::new(m.role, m.content))
-                .collect();
         let mut title_req = base_req.clone();
-        title_req.messages = title_messages;
         title_req.disable_thinking = true;
         title_req.max_tokens = Some(32);
         title_req.tools_json = None;
@@ -517,8 +482,22 @@ impl GatewayApp {
         title_req.timeout_secs = 20;
 
         let conv_id_owned = conv_id.to_string();
+        let user_text_owned = user_text.to_string();
+        let assistant_text_owned = assistant_text.to_string();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
+                let auto_title_prompt =
+                    resolve_system_prompt_value(Some(&pg), &["auto_title"])
+                        .await
+                        .unwrap_or_default();
+                title_req.messages = ai_runtime::context::build_auto_title_messages(
+                    &auto_title_prompt,
+                    &user_text_owned,
+                    &assistant_text_owned,
+                )
+                .into_iter()
+                .map(|m| StreamChatMessage::new(m.role, m.content))
+                .collect();
                 if let Ok(summary) =
                     stream_chat_completion_incremental(&title_req, |_| true).await
                 {

@@ -3,6 +3,14 @@
 use super::policy::{mask_phone_for_log, ActivePstnCallRecord};
 
 pub const KICKOFF_NOTE_PREFIX: &str = "📞 【发起 AI 代打电话】";
+pub const ARCHIVE_SUMMARY_PREFIX: &str = "📋 【代打电话归档】";
+
+/// Returns `true` when `content` is a UI-only PSTN metadata card (kickoff or archive)
+/// that must NEVER be injected into LLM conversation history.
+pub fn is_pstn_ui_card_message(content: &str) -> bool {
+    let trimmed = content.trim_start();
+    trimmed.starts_with(KICKOFF_NOTE_PREFIX) || trimmed.starts_with(ARCHIVE_SUMMARY_PREFIX)
+}
 
 pub fn build_call_thread_title(contact_name: &str, phone_number: &str) -> String {
     if contact_name.trim().is_empty() {
@@ -103,5 +111,10 @@ mod tests {
         assert!(ok.contains("通话已完成"));
         assert!(ok.contains("接通时长：42 秒"));
         assert!(ok.contains("共记录 6 条对话轮次"));
+
+        let kickoff = build_kickoff_note("张师傅", "13800138000", "快递放门口");
+        assert!(is_pstn_ui_card_message(&kickoff));
+        assert!(is_pstn_ui_card_message(&ok));
+        assert!(!is_pstn_ui_card_message("喂，你在干嘛啊"));
     }
 }

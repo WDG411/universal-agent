@@ -95,9 +95,13 @@ export type SystemPromptRole =
   | 'router'
   | 'chitchat'
   | 'normal'
+  | 'voice'
+  | 'auto_title'
   | 'reviewer'
   | 'document_repair'
-  | 'pstn_outbound';
+  | 'pstn_outbound'
+  | 'pstn_protocol'
+  | 'pstn_opening_generator';
 
 export interface SystemPromptItem {
   key: string;
