@@ -100,7 +100,7 @@ impl AuthService {
         }
     }
 
-    pub async fn create_mem_refresh_session(
+    pub async fn create_redis_refresh_session(
         &self,
         user_id: &str,
         session_id: &str,
@@ -144,10 +144,10 @@ impl AuthService {
             }
             return;
         }
-        eprintln!("[auth] create_mem_refresh_session skipped: redis_pool not configured");
+        eprintln!("[auth] create_redis_refresh_session skipped: redis_pool not configured");
     }
 
-    pub async fn rotate_mem_refresh_token(
+    pub async fn rotate_redis_refresh_token(
         &self,
         old_hash: &str,
         new_hash: &str,
@@ -216,7 +216,7 @@ impl AuthService {
         Err("REFRESH_STORE_UNAVAILABLE".to_string())
     }
 
-    pub async fn revoke_mem_refresh_token(&self, token_hash: &str) {
+    pub async fn revoke_redis_refresh_token(&self, token_hash: &str) {
         if let Some(ref pool) = self.redis_pool {
             let key = Self::redis_refresh_key(token_hash);
             match pool.get(&key).await {
@@ -242,7 +242,7 @@ impl AuthService {
             }
             return;
         }
-        eprintln!("[auth] revoke_mem_refresh_token skipped: redis_pool not configured");
+        eprintln!("[auth] revoke_redis_refresh_token skipped: redis_pool not configured");
     }
 
     pub async fn logout(&self, session_id: &str) -> bool {

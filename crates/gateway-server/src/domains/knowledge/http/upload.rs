@@ -461,19 +461,78 @@ impl GatewayApp {
         let mut strategy = "parent_child_markdown";
         let mut size = 500u64;
         let mut overlap = 80u64;
-        let mut reason = "结构化文档推荐使用 Markdown 父子分段，保留章节层级上下文。";
+        let mut reason = "结构化文档推荐使用 Markdown 父子分段，保留章节层级上下文。".to_string();
         if let (Some(ref pg), Ok(uid)) = (self.pg.as_ref(), parse_pg_uid(&principal.user_id)) {
             if let Ok(Some(doc)) = Self::fetch_owned_document(pg, uid, doc_id).await {
+                let mut sample_text = String::new();
+                if let Some(ref minio) = self.minio_s3 {
+                    if let Ok(bytes) = minio
+                        .get_object(&self.config.minio_knowledge_bucket, &doc.storage_path)
+                        .await
+                    {
+                        let sample_slice = &bytes[..bytes.len().min(32_768)];
+                        if !sample_slice.contains(&0) {
+                            sample_text.push_str(&String::from_utf8_lossy(sample_slice));
+                        }
+                    }
+                }
+                if sample_text.is_empty() {
+                    if let Ok(rows) = pg
+                        .query_params(
+                            "SELECT content FROM knowledge.parent_chunks WHERE doc_id = $1::uuid ORDER BY chunk_index ASC LIMIT 8",
+                            &[&doc.id],
+                        )
+                        .await
+                    {
+                        for r in rows {
+                            sample_text.push_str(&r.get_str("content"));
+                            sample_text.push('\n');
+                        }
+                    }
+                }
+                let lines: Vec<&str> = sample_text.lines().filter(|l| !l.trim().is_empty()).collect();
+                let heading_lines = lines
+                    .iter()
+                    .filter(|l| l.trim_start().starts_with('#'))
+                    .count();
+                let table_or_csv_lines = lines
+                    .iter()
+                    .filter(|l| l.contains('|') || l.matches(',').count() >= 3)
+                    .count();
+                let avg_line_chars = if lines.is_empty() {
+                    0usize
+                } else {
+                    lines.iter().map(|l| l.chars().count()).sum::<usize>() / lines.len()
+                };
                 let ft = doc.file_type.to_ascii_lowercase();
-                if ft.contains("txt") || ft.contains("plain") || ft.contains("csv") {
+                if !lines.is_empty() && heading_lines >= 2 {
+                    strategy = "parent_child_markdown";
+                    size = if avg_line_chars > 120 || doc.size_bytes > 1024 * 1024 { 640 } else { 512 };
+                    overlap = if size >= 640 { 96 } else { 80 };
+                    reason = format!(
+                        "检测到 {} 个 Markdown 标题行（平均行长 {} 字），推荐使用父子分段保留章节结构。",
+                        heading_lines, avg_line_chars
+                    );
+                } else if (!lines.is_empty() && table_or_csv_lines * 3 >= lines.len())
+                    || ft.contains("csv")
+                    || ft.contains("txt")
+                    || ft.contains("plain")
+                {
                     strategy = "recursive_character";
-                    size = 400;
+                    size = if avg_line_chars > 140 { 480 } else { 384 };
                     overlap = 60;
-                    reason = "纯文本或表格类文档推荐使用递归字符分段，切分粒度更均匀。";
+                    reason = format!(
+                        "检测到无明显标题层级的纯文本/表格特征（样本 {} 行，平均 {} 字），推荐递归字符均匀切分。",
+                        lines.len(),
+                        avg_line_chars
+                    );
                 } else if doc.size_bytes > 2 * 1024 * 1024 {
-                    size = 650;
+                    size = 640;
                     overlap = 100;
-                    reason = "大体积文档推荐适当增大子块长度以减少碎片并保持语义连贯。";
+                    reason = format!(
+                        "文档体积 {:.1} MB，推荐增大子块长度减少碎片并保持语义连贯。",
+                        doc.size_bytes as f64 / (1024.0 * 1024.0)
+                    );
                 }
             }
         }
@@ -484,7 +543,7 @@ impl GatewayApp {
                 json_string(strategy),
                 size,
                 overlap,
-                json_string(reason),
+                json_string(&reason),
             ),
         )
     }

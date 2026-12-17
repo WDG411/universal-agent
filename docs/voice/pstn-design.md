@@ -13,7 +13,7 @@
    - 系统蓝牙服务：`bluez 5.82`（`bluetooth.service`），**不安装** `pulseaudio-module-bluetooth`，避免无头 SSH 环境下桌面音频会话抢占或断开 SCO 语音链路。
    - **HFP-HF 直连架构**：`pstn-bridge` 直接通过 D-Bus 向 `org.bluez.ProfileManager1` 注册 HFP-HF（UUID `0000111e-0000-1000-8000-00805f9b34fb`）及可选配对 `org.bluez.Agent1`，直接持有 `RFCOMM` AT 控制套接字与内核 `AF_BLUETOOTH / SOCK_SEQPACKET / BTPROTO_SCO`（`BT_DEFER_SETUP` 动态协商 **16kHz mSBC 宽带语音** `BT_VOICE_TRANSPARENT` + BlueZ `libsbc` + `spandsp` PLC 丢包隐藏，并自动回退 **8kHz CVSD** `BT_VOICE_CVSD_16BIT`），零桌面音频守护进程依赖。
 2. **业务与发版安全红线**：
-   - 所有新增源码单文件严格 `<= 650` 行；数据库零物理外键；网关与运维侧**零后台定时轮询探活**（按需查询 `/api/pstn/status` + DataChannel 实时状态推送）。
+   - 所有新增源码单文件严格 `<= 650` 行；数据库零物理外键；网关与运维侧**零后台定时轮询探活**（按需查询 `/api/pstn/status` + DataChannel 实时状态推送）；`pstn-bridge` 默认禁止蓝牙初始化失败时静默退化 `MockPstnDriver`（生产强制 `PSTN_DRIVER_STRICT=true`，仅显式 `PSTN_DRIVER=mock` 或 `PSTN_ALLOW_MOCK_FALLBACK=true` 允许模拟）；`/api/pstn/calls/prepare` 与 `/api/pstn/calls/start` 均执行 PostgreSQL 持久化保号频控（2 通/分、12 通/时），防重启绕过。
    - 主干 `main` 云端构建统一由 `.github/workflows/server-release.yml` 打包 `gateway-server` / `voice-media` / `pstn-bridge` 与前端产物并发布至 `server-latest`，宿主机由 `deploy-from-release.sh` 校验并原子切换（校验失败自动回滚）。
    - Android 客户端对 `/api/pstn/status` 返回 `404` 执行静默特性降级，确保后端未启用 PSTN 能力时客户端常规聊天与语音通话 100% 正常。
 

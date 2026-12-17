@@ -14,7 +14,7 @@
 
 1. **多租户知识库与个人解析凭据管理**：按 `user_id` 隔离知识库（`knowledge.bases`）、文档（`knowledge.documents`）与用户私有 MinerU 解析令牌（`knowledge.user_settings`，SEC-02 混合信封加密传输，服务端不提供公共解析凭据）。
 2. **对象存储与断点续传式异步入库**：原始文档直存 MinIO，基于 PostgreSQL `knowledge.ingestion_jobs` 持久化作业表 + 会话级顾问锁（`pg_try_advisory_lock`） + 租约心跳续期 + RabbitMQ `q.knowledge.ingest` 唤醒，完成文档解析、断点保存、可选 LLM 结构修复（`document_repair`）、父子切块（`ParentChildChunker`）、上下文前缀增强（`<=50` 字 Contextual Retrieval）及 Milvus 向量写入。
-3. **文本对话专属混合检索（Hybrid RAG）**：基于 Milvus 原生稠密向量（COSINE）+ 稀疏向量（中文 BM25 / BGE-M3 IP）双路召回、RRF 融合（`k=60`）、跨编码器精排（`Reranker`）与父块回表（`knowledge.parent_chunks`），输出带精确页码与段落锚点（`SourceAnchor`）的可溯源证据。
+3. **文本对话专属混合检索（Hybrid RAG）**：基于 Milvus 稠密向量（COSINE）+ PostgreSQL `ts_rank_cd` 与词项 BM25 双路召回、RRF 融合（`k=60`）、真实上游跨编码器精排（`rerank.rs` 对接 DashScope / OpenAI 兼容 Reranker API）与父块回表（`knowledge.parent_chunks`），输出带精确页码与段落锚点（`SourceAnchor`）的可溯源证据。
 4. **多代际安全清理与级联删除**：当用户删除文档/知识库或切换 Embedding 模型代际（`model_catalog.models.catalog_id`）时，通过 Transactional Outbox（`infra.outbox_events`）投递 `q.resource.cleanup`，幂等清理 Milvus 多代际集合向量与 MinIO 原始文件及解析断点，杜绝幽灵向量与孤儿对象。
 
 ### 1.2 明确不做什么（边界红线）
@@ -33,8 +33,8 @@
 | 类型 / 模块 | 所在文件 | 职责说明 |
 | :--- | :--- | :--- |
 | 知识库控制面与个人解析设置 | `crates/gateway-server/src/domains/knowledge/http/mod.rs` | 知识库 CRUD、文档管理、个人 MinerU 凭据（SEC-01/02）与 SSE 事件流 |
-| 文档上传与分块建议 | `crates/gateway-server/src/domains/knowledge/http/upload.rs` | Multipart 流式上传至 MinIO、失败补偿删除、分块策略建议与入库确认 |
-| 混合检索与引用组装 | `crates/gateway-server/src/domains/knowledge/http/retrieve.rs` | 稠密+稀疏双路召回、RRF 融合、跨编码器重排、父块回表与页码引用组装 |
+| 文档上传与分块建议 | `crates/gateway-server/src/domains/knowledge/http/upload.rs` | Multipart 流式上传至 MinIO、失败补偿删除、基于文档真实样本（MinIO 前 32KB / 已有切片标题与表格特征）的分块建议与入库确认 |
+| 混合检索与引用组装 | `crates/gateway-server/src/domains/knowledge/http/{retrieve,rerank}.rs` | Milvus 稠密 + PG `ts_rank_cd`/词项 BM25 双路召回、RRF 融合、上游 DashScope/OpenAI 兼容 Reranker 重排、父块回表与页码引用组装 |
 | PostgreSQL 仓储与作业状态机 | `crates/gateway-server/src/domains/knowledge/pg/{mod,types,tests}.rs` | `knowledge.*` 5 张表事务读写与 `FOR UPDATE SKIP LOCKED` 租约状态机 |
 | 异步入库 Worker 与父子切块 | `crates/gateway-server/src/infra/rabbitmq_worker/ingest.rs` | `q.knowledge.ingest` 幂等消费、解析断点、父子切块、上下文前缀与向量入库 |
 | 对象存储与向量库适配器 | `crates/gateway-server/src/infra/{minio_s3,milvus_v2}.rs` | AWS SigV4 MinIO 客户端与 Milvus v2 混合存储/检索/按表达式清理客户端 |

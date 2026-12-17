@@ -113,14 +113,21 @@ export function AppProviders({ children }: AppProvidersProps) {
         <Toaster
           theme={resolvedTheme}
           position="top-center"
+          offset={16}
+          gap={10}
           toastOptions={{
             classNames: {
               toast:
-                '!w-fit !min-w-0 !max-w-[90vw] !mx-auto !justify-center !items-center !gap-2 !px-4 !py-2.5 !rounded-xl !border !border-outline-variant !bg-surface-container-lowest dark:!bg-surface-container-low !text-on-surface !shadow-float',
-              title: '!text-center !text-[13px] !font-medium !leading-snug',
-              description: '!text-center !text-xs !text-on-surface-variant',
+                '!w-fit !min-w-[160px] !max-w-[min(92vw,420px)] !mx-auto !items-center !gap-2.5 !px-4 !py-2.5 !rounded-full !border !border-outline-variant/70 !bg-surface-container-lowest/95 dark:!bg-surface-container-high/95 !backdrop-blur-md !text-on-surface !shadow-[0_10px_30px_-8px_rgba(15,23,42,0.18)] dark:!shadow-[0_12px_32px_-8px_rgba(0,0,0,0.55)]',
+              title: '!text-[13px] !font-medium !leading-snug !tracking-[-0.01em]',
+              description: '!text-xs !text-on-surface-variant',
               icon: '!m-0 !shrink-0',
-              actionButton: '!bg-primary !text-on-primary !rounded-full !px-3 !py-1 !text-xs !font-medium hover:!bg-primary-container',
+              success: '!border-emerald-500/30 [&_[data-icon]]:!text-emerald-600 dark:[&_[data-icon]]:!text-emerald-400',
+              error: '!border-error/35 [&_[data-icon]]:!text-error',
+              info: '!border-primary/30 [&_[data-icon]]:!text-primary',
+              warning: '!border-amber-500/35 [&_[data-icon]]:!text-amber-600 dark:[&_[data-icon]]:!text-amber-400',
+              actionButton: '!bg-primary !text-on-primary !rounded-full !px-3 !py-1 !text-xs !font-medium hover:!opacity-90',
+              cancelButton: '!bg-surface-container !text-on-surface-variant !rounded-full !px-3 !py-1 !text-xs',
             },
           }}
         />

@@ -206,7 +206,7 @@ impl GatewayApp {
             let _ = store.create_session(user_id, &token_hash, ttl, ua, ip).await;
         } else {
             self.auth
-                .create_mem_refresh_session(user_id, fallback_session_id, &token_hash, ttl)
+                .create_redis_refresh_session(user_id, fallback_session_id, &token_hash, ttl)
                 .await;
         }
         vec![
@@ -339,7 +339,7 @@ impl GatewayApp {
                     }
                 }
             } else {
-                self.auth.revoke_mem_refresh_token(&hash).await;
+                self.auth.revoke_redis_refresh_token(&hash).await;
             }
         }
         HttpResponse::json(200, r#"{"revoked":true,"ok":true}"#.to_string())

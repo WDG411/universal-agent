@@ -114,7 +114,8 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        let include_secrets = req.path.contains("include_secrets=true");
+        let include_secrets = !req.path.contains("include_secrets=false")
+            && req.header("x-client-pubkey").is_some();
         let pubkey_opt = if include_secrets {
             match parse_client_pubkey_header(req.header("x-client-pubkey")) {
                 Ok(pk) => pk,

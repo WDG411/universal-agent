@@ -178,7 +178,7 @@ impl GatewayApp {
                 .await
                 .map(|r| (r.session_id, r.user_id))
         } else {
-            self.auth.rotate_mem_refresh_token(&old_hash, &new_hash, ttl).await
+            self.auth.rotate_redis_refresh_token(&old_hash, &new_hash, ttl).await
         };
 
         let (session_id, user_id) = match rotated {

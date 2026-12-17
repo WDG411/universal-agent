@@ -18,7 +18,7 @@
 | `POST /api/voice/delete` | 删除用户私有克隆音色 | `{ voice_id }` | `200`: `{ deleted: true }`（联动异步清理存储资产） |
 | `GET /api/voice/asr-model/info` | Android 端侧离线 ASR 模型元信息 | 无 | `200`: 模型版本、文件大小与下载路径 |
 | `GET /api/voice/asr-model/download`<br/>`GET /api/voice/asr-model/streaming-zipformer/download` | Android 端侧离线模型下载 | 无 | `200` 二进制归档流 |
-| `POST /api/voice/{barge-in,enroll,import-onnx,chat/stream}` | 兼容与扩展语音端点 | 依子动作定义 | 按 `server/aligned/` 语音兼容契约处理 |
+| `POST /api/voice/{barge-in,enroll,import-onnx,chat/stream}` | 已退役兼容端点 | — | 统一返回 `501 SPEECH_MODEL_UNAVAILABLE`（实时打断与通话全量收敛至 LiveKit WebRTC + 服务端 VAD；Edge-TTS 经 `voice-media` `ffmpeg` 并发双管道真流式解码；Web/Android 建连后 `8s` 未收到服务端 `session_ready` 即报错挂断，禁止假就绪） |
 
 ---
 

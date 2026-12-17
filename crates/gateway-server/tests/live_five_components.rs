@@ -152,7 +152,14 @@ async fn live_verify_all_five_components() {
         .await
         .expect("Milvus ensure_collection");
     let text = "Rust gateway server uses PostgreSQL Redis RabbitMQ MinIO and Milvus";
-    let vec = MilvusV2Client::deterministic_text_embedding(text, DEFAULT_EMBEDDING_DIM);
+    let mut vec = vec![0.0f32; DEFAULT_EMBEDDING_DIM];
+    for (idx, b) in text.as_bytes().iter().enumerate() {
+        vec[idx % DEFAULT_EMBEDDING_DIM] += (*b as f32) / 255.0;
+    }
+    let norm = vec.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+    for v in &mut vec {
+        *v /= norm;
+    }
     let smoke_doc_id = format!("doc_smoke_{ts}");
     let smoke_kb_id = format!("kb_smoke_{ts}");
     milvus

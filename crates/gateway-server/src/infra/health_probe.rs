@@ -221,13 +221,41 @@ impl HttpDependencyProbe {
         MilvusV2Client::new(ep, None, None).health_check().await
     }
 
-    /// Probe RabbitMQ via TCP connect check.
+    /// Probe RabbitMQ via real AMQP 0-9-1 protocol header handshake (`AMQP\x00\x00\x09\x01`).
     pub async fn probe_rabbitmq(&self) -> Result<(), String> {
+        const AMQP_091_HEADER: [u8; 8] = *b"AMQP\x00\x00\x09\x01";
         let Some(ref addr) = self.rabbitmq_addr else {
             return Ok(());
         };
-        let _stream = connect_async_with_timeout(addr, self.timeout).await?;
-        Ok(())
+        let mut stream = connect_async_with_timeout(addr, self.timeout).await?;
+        tokio::time::timeout(self.timeout, async {
+            stream
+                .write_all(&AMQP_091_HEADER)
+                .await
+                .map_err(|e| format!("rabbitmq AMQP header write failed: {}", e))?;
+            stream
+                .flush()
+                .await
+                .map_err(|e| format!("rabbitmq AMQP header flush failed: {}", e))?;
+            // RabbitMQ replies with an AMQP Method Frame (type=1, channel=0, len, class=10, method=10)
+            let mut hdr = [0u8; 11];
+            tokio::io::AsyncReadExt::read_exact(&mut stream, &mut hdr)
+                .await
+                .map_err(|e| format!("rabbitmq AMQP Connection.Start read failed: {}", e))?;
+            let frame_type = hdr[0];
+            let class_id = u16::from_be_bytes([hdr[7], hdr[8]]);
+            let method_id = u16::from_be_bytes([hdr[9], hdr[10]]);
+            if frame_type == 1 && class_id == 10 && method_id == 10 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "rabbitmq unexpected AMQP handshake frame (type={}, class={}, method={})",
+                    frame_type, class_id, method_id
+                ))
+            }
+        })
+        .await
+        .map_err(|_| format!("rabbitmq AMQP handshake timed out after {:?}", self.timeout))?
     }
 
     /// Execute all 5 dependency checks concurrently and return a structured report.

@@ -341,6 +341,20 @@ impl GatewayApp {
             );
         }
 
+        // Persistent PG rate-limit check so restarting gateway-server cannot bypass carrier limits.
+        if let (Some(ref pg), Ok(uid)) = (self.pg.as_ref(), principal.user_id.trim().parse::<i64>())
+        {
+            if let Ok((per_min, per_hour)) = count_recent_calls_for_rate_limit(pg, uid).await {
+                if per_min >= 2 || per_hour >= 12 {
+                    return HttpResponse::error(
+                        429,
+                        "PSTN_RATE_LIMITED",
+                        "外呼触发频控保护（每分钟最多 2 通 / 每小时最多 12 通）",
+                    );
+                }
+            }
+        }
+
         let mut prop = match consume_proposal_and_record_call(proposal_id, &principal.user_id) {
             Ok(p) => p,
             Err((404, "PROPOSAL_EXPIRED_OR_USED", orig_msg)) => {

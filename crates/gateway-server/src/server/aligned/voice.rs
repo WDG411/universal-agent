@@ -162,18 +162,10 @@ impl GatewayApp {
         if let Err(resp) = self.authenticate(req).await {
             return resp;
         }
-        let path = req.path.split('?').next().unwrap_or(&req.path);
-        if path == "/api/voice/barge-in" {
-            return HttpResponse::json(
-                200,
-                r#"{"should_barge_in":false,"transcript":"","reason":"webrtc_vad_preferred"}"#
-                    .to_string(),
-            );
-        }
         HttpResponse::error(
             501,
             "SPEECH_MODEL_UNAVAILABLE",
-            "该语音接口尚未在 Rust 网关开放，请使用 LiveKit WebRTC 实时语音通话",
+            "该语音接口已退役，请使用 LiveKit WebRTC 实时语音通话与服务端 VAD 打断",
         )
     }
 

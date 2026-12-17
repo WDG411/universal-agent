@@ -12,7 +12,7 @@
 
 - **零假模型铁律（Zero Fake Models）**：系统**严禁内置任何硬编码假模型、演示模型或占位回复**。新注册用户的模型目录初始严格为空；任何对话/嵌入/重排/语音推理在未配置可用模型或 API Key 时，必须显式返回错误（如 `400 NO_MODEL_CONFIGURED`），引导用户自行配置平台与密钥。
 - **用户隔离的多平台与多模态目录**：按 `user_id` 隔离管理 `platforms`（支持 `ollama` / `dashscope` / `openai` / `deepseek` / `custom`）、`models`（支持 `chat` / `embedding` / `rerank` / `asr` / `tts` / `vision`）及 9 项系统职责绑定 `role_bindings`。
-- **凭据安全与出站防护**：平台 `api_key` 落库强制 SEC-01 加密（`api_key_ciphertext bytea`），查询接口按需通过 SEC-02 `X-Client-Pubkey` 混合信封返回（缺公钥返回 `null`，非法公钥 `400 INVALID_CLIENT_PUBKEY`）；所有上游 `base_url` 执行出站 SSRF 校验。
+- **凭据安全与出站防护**：平台 `api_key` 落库强制 SEC-01 加密（`api_key_ciphertext bytea`）；`GET /api/models/list` 只要未显式传 `include_secrets=false` 且携带 `X-Client-Pubkey` 即按 SEC-02 三段点分混合信封（`enc:v1:<ek>.<iv>.<ct>`）返回，缺公钥返回 `null`，非法公钥 `400 INVALID_CLIENT_PUBKEY`；所有上游 `base_url` 执行出站 SSRF 校验。
 - **多协议上游路由与连接探测**：按 Provider 策略组装真实上游请求（OpenAI 兼容流式 SSE、DeepSeek/DashScope 思考模式参数 `disable_thinking`、Ollama 原生参数、DashScope 原生 Cross-Encoder Rerank、Embedding 批量向量化），并提供平台/模型连接测试探测。
 - **版本化运行时缓存与额度熔断**：通过 `model_catalog.revision` 单调递增版本号驱动进程内缓存热刷新，避免每次对话重复查库与解密；追踪免费额度消耗并在百炼返回 `403 AllocationQuota.FreeTierOnly` 时自动熔断标记。
 

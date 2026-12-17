@@ -354,19 +354,19 @@ impl GatewayApp {
         query: &str,
         top_k: u64,
     ) -> Vec<String> {
-        // Prefer Milvus v2 vector similarity search when configured and real embeddings succeed.
+        let top_k_usize = (top_k as usize).clamp(1, 20);
+        let bases = knowledge_pg::list_bases(pg, uid).await.unwrap_or_default();
+        let opts = super::extract_kb_retrieval_options(&bases, kb_ids);
+        let recall_limit = if opts.rerank_enabled {
+            (top_k_usize * 3).clamp(top_k_usize, 30)
+        } else {
+            top_k_usize
+        };
+
+        let mut dense_candidates: Vec<super::RetrievalCandidate> = Vec::new();
         if let Some(ref milvus) = self.milvus_v2 {
-            let model_hint = knowledge_pg::list_bases(pg, uid)
-                .await
-                .ok()
-                .and_then(|bases| {
-                    bases
-                        .into_iter()
-                        .find(|b| kb_ids.iter().any(|id| id == &b.id))
-                        .map(|b| b.embedding_model)
-                })
-                .unwrap_or_default();
-            match embed_texts_real(Some(pg), uid, &model_hint, &[query.to_string()]).await {
+            match embed_texts_real(Some(pg), uid, &opts.embedding_model, &[query.to_string()]).await
+            {
                 Ok((vecs, _dim)) => {
                     if let Some(query_vec) = vecs.first().filter(|v| !v.is_empty()) {
                         if let Ok(milvus_hits) = milvus
@@ -375,81 +375,62 @@ impl GatewayApp {
                                 uid,
                                 kb_ids,
                                 query_vec,
-                                top_k as usize,
+                                recall_limit,
                             )
                             .await
                         {
-                            if !milvus_hits.is_empty() {
-                                let mut out = Vec::with_capacity(milvus_hits.len());
-                                for h in &milvus_hits {
-                                    let file_name = Self::fetch_owned_document(pg, uid, &h.doc_id)
-                                        .await
-                                        .ok()
-                                        .flatten()
-                                        .map(|d| d.file_name)
-                                        .unwrap_or_default();
-                                    out.push(format!(
-                                        r#"{{"parent_id":{},"kb_id":{},"doc_id":{},"file_name":{},"section_path":[],"content":{},"score":{:.4}}}"#,
-                                        json_string(&h.parent_id),
-                                        json_string(&h.kb_id),
-                                        json_string(&h.doc_id),
-                                        json_string(&file_name),
-                                        json_string(&h.chunk_text),
-                                        h.score,
-                                    ));
-                                }
-                                return out;
+                            for h in milvus_hits {
+                                let file_name = Self::fetch_owned_document(pg, uid, &h.doc_id)
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                    .map(|d| d.file_name)
+                                    .unwrap_or_default();
+                                dense_candidates.push(super::RetrievalCandidate {
+                                    parent_id: h.parent_id,
+                                    kb_id: h.kb_id,
+                                    doc_id: h.doc_id,
+                                    file_name,
+                                    section_path: Vec::new(),
+                                    content: h.chunk_text,
+                                    score: h.score as f64,
+                                });
                             }
                         }
                     }
                 }
                 Err(err) => {
                     eprintln!(
-                        "[knowledge-retrieve] real embedding failed (hint='{}'): {}; degrading to PG full-text search",
-                        model_hint, err
+                        "[knowledge-retrieve] real embedding failed (hint='{}'): {}; using PG lexical search",
+                        opts.embedding_model, err
                     );
                 }
             }
         }
-        let like_pattern = format!(
-            "%{}%",
-            query
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
-        let top_k_i64 = top_k as i64;
-        let rows = match pg
-            .query_params(
-                "SELECT pc.id::text AS parent_id, d.kb_id::text AS kb_id, pc.doc_id::text AS doc_id, \
-                 d.file_name, pc.section_path::text AS section_path, pc.content \
-                 FROM knowledge.parent_chunks pc \
-                 JOIN knowledge.documents d ON d.id = pc.doc_id \
-                 WHERE d.user_id = $1 AND d.enabled = true AND d.kb_id::text = ANY($2) \
-                 AND pc.content ILIKE $3 \
-                 ORDER BY pc.chunk_index ASC LIMIT $4",
-                &[&uid, &kb_ids, &like_pattern, &top_k_i64],
-            )
-            .await
-        {
-            Ok(r) => r,
-            Err(_) => return Vec::new(),
+
+        let lexical_candidates = if opts.hybrid_bm25 || dense_candidates.is_empty() {
+            super::search_pg_lexical_candidates(pg, uid, kb_ids, query, recall_limit).await
+        } else {
+            Vec::new()
         };
-        rows.iter()
-            .enumerate()
-            .map(|(idx, r)| {
-                let sec = knowledge_pg::parse_pg_text_array(&r.get_str("section_path"));
-                let sec_json: Vec<String> = sec.iter().map(|s| json_string(s)).collect();
-                let score = (0.95 - (idx as f64) * 0.05).max(0.1);
+
+        let fused = super::fuse_candidates_rrf(dense_candidates, lexical_candidates, recall_limit);
+        let final_hits =
+            super::maybe_rerank_candidates(pg, uid, query, &opts, fused, top_k_usize).await;
+
+        final_hits
+            .iter()
+            .map(|h| {
+                let sec_json: Vec<String> = h.section_path.iter().map(|s| json_string(s)).collect();
                 format!(
-                    r#"{{"parent_id":{},"kb_id":{},"doc_id":{},"file_name":{},"section_path":[{}],"content":{},"score":{:.2}}}"#,
-                    json_string(&r.get_str("parent_id")),
-                    json_string(&r.get_str("kb_id")),
-                    json_string(&r.get_str("doc_id")),
-                    json_string(&r.get_str("file_name")),
+                    r#"{{"parent_id":{},"kb_id":{},"doc_id":{},"file_name":{},"section_path":[{}],"content":{},"score":{:.4}}}"#,
+                    json_string(&h.parent_id),
+                    json_string(&h.kb_id),
+                    json_string(&h.doc_id),
+                    json_string(&h.file_name),
                     sec_json.join(","),
-                    json_string(&r.get_str("content")),
-                    score,
+                    json_string(&h.content),
+                    h.score,
                 )
             })
             .collect()

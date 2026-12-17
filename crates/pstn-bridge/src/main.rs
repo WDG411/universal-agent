@@ -77,21 +77,33 @@ async fn resolve_driver() -> Arc<dyn PstnDriver> {
                 return Arc::new(drv);
             }
             Err(err) => {
-                eprintln!(
-                    "[pstn-bridge] WARN: BluezHfpDriver init failed ({}); falling back to MockPstnDriver unless PSTN_DRIVER_STRICT=true",
-                    err
-                );
-                if env::var("PSTN_DRIVER_STRICT")
+                let allow_mock_fallback = env::var("PSTN_ALLOW_MOCK_FALLBACK")
                     .map(|v| v == "true" || v == "1")
                     .unwrap_or(false)
-                {
-                    std::process::exit(1);
+                    && !env::var("PSTN_DRIVER_STRICT")
+                        .map(|v| v == "true" || v == "1")
+                        .unwrap_or(false);
+                if allow_mock_fallback {
+                    eprintln!(
+                        "[pstn-bridge] WARN: BluezHfpDriver init failed ({}); PSTN_ALLOW_MOCK_FALLBACK=true -> using MockPstnDriver",
+                        err
+                    );
+                    return Arc::new(MockPstnDriver::new());
                 }
+                eprintln!(
+                    "[pstn-bridge] FATAL: BluezHfpDriver init failed ({}); refusing silent mock fallback",
+                    err
+                );
+                std::process::exit(1);
             }
         }
     }
 
-    Arc::new(MockPstnDriver::new())
+    eprintln!(
+        "[pstn-bridge] FATAL: unsupported PSTN_DRIVER='{}' on this platform (set PSTN_DRIVER=mock explicitly for simulation)",
+        requested
+    );
+    std::process::exit(1);
 }
 
 #[tokio::main]

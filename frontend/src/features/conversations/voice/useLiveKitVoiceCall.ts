@@ -1,6 +1,6 @@
 // LiveKit WebRTC 实时语音通话 Hook（与 Android LiveKitVoiceTransport 对齐）：
 // - 禁用 Opus DTX + 启用 RED + AudioPresets.speech，保障服务端 Silero VAD v5 与 280ms 预滚连续性；
-// - 建连开麦后等待服务端 session_ready（附 3500ms 兜底）再切入聆听态，避免首句被吞；
+// - 建连开麦后严格等待服务端 session_ready（超过 8s 未就绪则报错并挂断，绝不伪装已连接）；
 // - 接入 ActiveSpeakersChanged / ConnectionQualityChanged / AudioPlaybackStatusChanged + room.startAudio()；
 // - 统一远端音量控制（说话期 0.2 Ducking + soft_pause 静音 + 全路径防静音泄漏）与通话中 session_start 热更新。
 
@@ -25,7 +25,7 @@ export interface UseLiveKitVoiceCallOptions {
 }
 
 const PLAYOUT_TAIL_MS = 350;
-const SESSION_READY_FALLBACK_MS = 3500;
+const SESSION_READY_TIMEOUT_MS = 8000;
 const DUCKING_VOLUME = 0.2;
 const FULL_VOLUME = 1.0;
 
@@ -528,15 +528,20 @@ export function useLiveKitVoiceCall(
         return { ok: false, message: '通话已取消' };
       }
 
-      // 等待服务端订阅上行音轨并下发 session_ready 再切入聆听态，附 3.5s 兜底避免卡在连接中
+      // 等待服务端订阅上行音轨并下发 session_ready 再切入聆听态；超时则报错并挂断，绝不伪装已连接
       if (!sessionReadyRef.current) {
         clearSessionReadyTimer();
         sessionReadyTimerRef.current = setTimeout(() => {
           sessionReadyTimerRef.current = null;
           if (roomRef.current === room && mountedRef.current && !sessionReadyRef.current) {
-            markSessionActive();
+            stop();
+            dispatch({
+              type: 'HANG_UP',
+              error: '语音媒体服务握手超时（未收到服务端就绪确认），请检查语音服务后重试',
+            });
+            onDisconnectedRef.current?.();
           }
-        }, SESSION_READY_FALLBACK_MS);
+        }, SESSION_READY_TIMEOUT_MS);
       }
       return { ok: true };
     } catch (err) {

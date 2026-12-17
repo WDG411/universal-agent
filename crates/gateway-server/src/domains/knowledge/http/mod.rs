@@ -1,8 +1,13 @@
 //! Knowledge base CRUD, document management, and submodule exports for `http_knowledge`.
 
+mod rerank;
 mod retrieve;
 mod upload;
 
+pub(crate) use rerank::{
+    extract_kb_retrieval_options, fuse_candidates_rrf, maybe_rerank_candidates,
+    search_pg_lexical_candidates, RetrievalCandidate,
+};
 pub use retrieve::embed_texts_with_fallback;
 
 use crate::http::{format_unix_iso, GatewayApp, HttpRequest, HttpResponse};

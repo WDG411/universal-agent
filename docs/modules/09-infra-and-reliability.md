@@ -29,7 +29,7 @@
 | `PgOutboxStore` & `OutboxRelay` | `infra/pg_outbox.rs` & `infra/rabbitmq_worker/outbox_relay.rs` | `FOR UPDATE SKIP LOCKED` 三阶段中继 + `LISTEN infra_outbox_ready` 唤醒 + `lapin` AMQP 0-9-1 发布 |
 | `PgOutboxStore`（幂等消费）& MQ Workers | `infra/pg_outbox.rs`、`infra/mq.rs` & `infra/rabbitmq_worker/{mod,consumers,ingest,pstn_recording}.rs` | 生产 AMQP 0-9-1 消费者（6 条业务队列：`q.resource.cleanup`、`q.knowledge.ingest`、`q.chat.compliance`、`q.memory.extract`、`q.mail.send`、`q.pstn.recording`）、三级阶梯延迟重试与 `q.dead_letter` |
 | `MilvusV2Client` / `MinioS3Client` | `infra/milvus_v2.rs` & `infra/minio_s3.rs` | AWS SigV4 签名 MinIO 客户端（支持流式读写与前缀批量删除）与 Milvus v2 混合检索/标量过滤删除客户端 |
-| 依赖就绪探针 | `infra/health_probe.rs` | 并发实测 PostgreSQL、Redis、MinIO、Milvus（`knowledge_entry=false` 时标记 `disabled`）、RabbitMQ（单项 3s 超时，遵循零定时轮询契约） |
+| 依赖就绪探针 | `infra/health_probe.rs` | 并发实测 PostgreSQL、Redis、MinIO、Milvus（`knowledge_entry=false` 时标记 `disabled`）、RabbitMQ（真 AMQP 0-9-1 协议头握手校验 `Connection.Start`，单项 3s 超时，遵循零定时轮询契约） |
 | 后台定时 GC（按零轮询契约未启用） | 预留扩展位 | 遵循零后台周期轮询红线，当前版本不启动周期性后台清理线程；资源级联删除由 `q.resource.cleanup` 事件驱动执行 |
 
 ---

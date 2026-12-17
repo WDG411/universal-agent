@@ -8,6 +8,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+#[cfg(test)]
 use crate::crypto::sha256;
 use crate::mq::MilvusClient;
 
@@ -329,7 +330,8 @@ impl MilvusV2Client {
         self.delete_by_filter(collection, &filter).await
     }
 
-    /// Associated helper forwarding to [`deterministic_text_embedding`].
+    /// Test-only helper forwarding to [`deterministic_text_embedding`].
+    #[cfg(test)]
     pub fn deterministic_text_embedding(text: &str, dim: usize) -> Vec<f32> {
         deterministic_text_embedding(text, dim)
     }
@@ -529,10 +531,8 @@ pub async fn embed_texts_with_fallback(
     crate::http_knowledge::embed_texts_with_fallback(pg, user_id, model_hint, texts).await
 }
 
-/// Deterministic L2-normalized hashed n-gram text embedding fallback.
-///
-/// Produces consistent unit-length vectors for both Latin and CJK text when no upstream
-/// embedding API key is configured, ensuring local ingest and cosine search work out of the box.
+/// Test-only deterministic L2-normalized hashed n-gram text embedding helper.
+#[cfg(test)]
 pub fn deterministic_text_embedding(text: &str, dim: usize) -> Vec<f32> {
     if dim == 0 {
         return Vec::new();

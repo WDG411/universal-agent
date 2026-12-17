@@ -333,42 +333,81 @@ impl GatewayApp {
                     && !kb_ids.is_empty()
                     && matches!(ctx.persist_mode, TurnPersistMode::PersistUserMessage)
                 {
-                    if let (Some(ref milvus), Ok(uid)) = (
-                        self.milvus_v2.as_ref(),
+                    if let (Some(ref pg), Ok(uid)) = (
+                        self.pg.as_ref(),
                         principal.user_id.trim().parse::<i64>(),
                     ) {
-                        match GatewayApp::embed_texts_real(
-                            self.pg.as_ref(),
-                            uid,
-                            "",
-                            &[content.to_string()],
-                        )
-                        .await
-                        {
-                            Ok((vecs, _dim)) => {
-                                if let Some(query_vec) =
-                                    vecs.into_iter().next().filter(|v| !v.is_empty())
-                                {
-                                    if let Ok(hits) = milvus
-                                        .search_chunks(
-                                            crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION,
-                                            uid,
-                                            &kb_ids,
-                                            &query_vec,
-                                            4,
-                                        )
-                                        .await
+                        let bases = crate::modules::knowledge_pg::list_bases(pg, uid)
+                            .await
+                            .unwrap_or_default();
+                        let opts = crate::http_knowledge::extract_kb_retrieval_options(&bases, &kb_ids);
+                        let recall_limit = if opts.rerank_enabled { 12 } else { 4 };
+                        let mut dense_candidates = Vec::new();
+                        if let Some(ref milvus) = self.milvus_v2 {
+                            match GatewayApp::embed_texts_real(
+                                Some(pg),
+                                uid,
+                                &opts.embedding_model,
+                                &[content.to_string()],
+                            )
+                            .await
+                            {
+                                Ok((vecs, _dim)) => {
+                                    if let Some(query_vec) =
+                                        vecs.into_iter().next().filter(|v| !v.is_empty())
                                     {
-                                        return hits;
+                                        if let Ok(hits) = milvus
+                                            .search_chunks(
+                                                crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION,
+                                                uid,
+                                                &kb_ids,
+                                                &query_vec,
+                                                recall_limit,
+                                            )
+                                            .await
+                                        {
+                                            for h in hits {
+                                                dense_candidates.push(crate::http_knowledge::RetrievalCandidate {
+                                                    parent_id: h.parent_id,
+                                                    kb_id: h.kb_id,
+                                                    doc_id: h.doc_id,
+                                                    file_name: String::new(),
+                                                    section_path: Vec::new(),
+                                                    content: h.chunk_text,
+                                                    score: h.score as f64,
+                                                });
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                            Err(err) => {
-                                eprintln!(
-                                    "[chat-rag] embedding failed, skipping Milvus RAG injection: {err}"
-                                );
+                                Err(err) => {
+                                    eprintln!(
+                                        "[chat-rag] embedding failed, falling back to PG lexical RAG: {err}"
+                                    );
+                                }
                             }
                         }
+                        let lexical_candidates = if opts.hybrid_bm25 || dense_candidates.is_empty() {
+                            crate::http_knowledge::search_pg_lexical_candidates(
+                                pg,
+                                uid,
+                                &kb_ids,
+                                content,
+                                recall_limit,
+                            )
+                            .await
+                        } else {
+                            Vec::new()
+                        };
+                        let fused = crate::http_knowledge::fuse_candidates_rrf(
+                            dense_candidates,
+                            lexical_candidates,
+                            recall_limit,
+                        );
+                        return crate::http_knowledge::maybe_rerank_candidates(
+                            pg, uid, content, &opts, fused, 4,
+                        )
+                        .await;
                     }
                 }
                 Vec::new()
@@ -395,7 +434,7 @@ impl GatewayApp {
                         "[{}] (score={:.2}) {}\n",
                         idx + 1,
                         hit.score,
-                        hit.chunk_text
+                        hit.content
                     ));
                 }
             }
