@@ -1,6 +1,6 @@
 # 实时语音通信协议规范（SSOT）
 
-> **权威基线**：`contracts/proto/agent/v2/voice_signaling.proto`、`crates/voice-media/src/{signaling,main,tts_client,turn_detector,llm_client}.rs`、`crates/gateway-server/src/{server/router,domains/chat/http,server/ext}.rs`  
+> **权威基线**：`contracts/proto/agent/v2/voice_signaling.proto`、`crates/voice-media/src/{signaling.rs,main.rs,tts_client.rs,turn_detector.rs,llm_client/*}`、`crates/gateway-server/src/{server/router.rs,domains/chat/http/*,server/ext/*}`  
 > **配套专题**：[全链路语音架构](./architecture.md) · [状态机与打断/判停规范](./state-machine.md) · [PSTN 代打电话三方房间规范](./pstn-design.md)
 
 ---
@@ -18,7 +18,7 @@
 | `POST /api/voice/delete` | 删除用户私有克隆音色 | `{ voice_id }` | `200`: `{ deleted: true }`（联动异步清理存储资产） |
 | `GET /api/voice/asr-model/info` | Android 端侧离线 ASR 模型元信息 | 无 | `200`: 模型版本、文件大小与下载路径 |
 | `GET /api/voice/asr-model/download`<br/>`GET /api/voice/asr-model/streaming-zipformer/download` | Android 端侧离线模型下载 | 无 | `200` 二进制归档流 |
-| `POST /api/voice/{barge-in,enroll,import-onnx,chat/stream}` | 兼容与扩展语音端点 | 依子动作定义 | 按 `server/aligned.rs` / 语音兼容契约处理 |
+| `POST /api/voice/{barge-in,enroll,import-onnx,chat/stream}` | 兼容与扩展语音端点 | 依子动作定义 | 按 `server/aligned/` 语音兼容契约处理 |
 
 ---
 

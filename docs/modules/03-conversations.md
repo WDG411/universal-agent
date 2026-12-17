@@ -1,8 +1,8 @@
 # 03 - 会话管理模块设计文档
 
 > **版本**：v2.1（生产落地版）  
-> **更新日期**：2026-12-16  
-> **对照基线**：历史提交 `f5a4fd9`、数据库冻结基线 `deploy/migrations/001_schema.sql`、现役 `crates/gateway-server/src/domains/chat/` 与 `frontend/src/features/chat/`
+> **更新日期**：2026-12-17  
+> **对照基线**：历史提交 `f5a4fd9`、数据库冻结基线 `deploy/migrations/001_schema.sql`、现役 `crates/gateway-server/src/domains/chat/` 与 `frontend/src/features/conversations/`
 
 ---
 
@@ -291,7 +291,7 @@ pub trait ConversationStore: Send + Sync {
   - `http/{mod,threads,streaming,turn_prep,voice_rpc}.rs`：Web `/api/conversations/*`、Android `/api/chat-thread/*` 与语音准备/提交接口。
   - `service.rs` & `store.rs`：会话生命周期用例、合规状态 CAS 更新与仓储抽象。
   - `pg/{mod,queries,types,tests}.rs`：PostgreSQL 参数化事务查询、游标分页与级联清理实现。
-- **React 前端（`frontend/src/features/chat/`）**：
+- **React 前端（`frontend/src/features/conversations/`）**：
   - 完整的侧边栏置顶/重命名/删除乐观更新与失败回滚、分页消息加载与实时合规事件订阅。
 
 ### 5.2 标题来源状态机与置顶排序不变量

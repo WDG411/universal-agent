@@ -1,6 +1,6 @@
 # agent-react 模块设计文档导航与架构全景
 
-> **文档日期**：2026-12-16  
+> **文档日期**：2026-12-17  
 > **配套总纲**：[`../architecture-design.md`](../architecture-design.md)  
 > **语音与 PSTN 专题**：[`../voice/architecture.md`](../voice/architecture.md) · [`../voice/pstn-design.md`](../voice/pstn-design.md)  
 > **数据权威**：[`../../deploy/migrations/001_schema.sql`](../../deploy/migrations/001_schema.sql)（7 Schema / 38 表）
@@ -15,8 +15,8 @@
 | :-: | :--- | :--- | :--- | :--- |
 | 01 | [`01-auth.md`](./01-auth.md) | `domains/auth` / `features/auth` | `identity.{users,sessions,refresh_tokens}`（注册时赋 `user_roles` 默认角色） | 邮箱验证码注册/登录、HS256 JWT、可撤销会话与 Refresh Token 单次轮换、RBAC 鉴权中间件、SEC-01/SEC-02 基础安全约束。 |
 | 02 | [`02-models.md`](./02-models.md) | `domains/models` / `features/models` | `model_catalog.{platforms,models,role_bindings,revision}` | 用户自带平台与 API Key（SEC-01 落库 / SEC-02 传输）、模型参数配置、职责绑定、免费额度追踪、百炼目录同步、连接测试与引用守卫（`reference_guard`）。 |
-| 03 | [`03-conversations.md`](./03-conversations.md) | `domains/chat` / `features/chat`（会话侧栏与消息列表） | `conversation.threads`（协同清理 `conversation.messages`） | 会话线程 CRUD、置顶、重命名、自动标题、明文历史消息分页查询，以及 Android `/api/chat-thread/*` 兼容接口。 |
-| 04 | [`04-runs-and-memory.md`](./04-runs-and-memory.md) | `domains/chat` + `ai-runtime/{graph,context}` + `infra/rabbitmq_worker` / `features/chat` + `features/diagnostics` | `conversation.{run_attempts,messages,tool_calls,hitl_requests}`、`memory.{entries,extraction_jobs}` | 轻量无锁 `AgentLoop`、流式 SSE 对话与 `Last-Event-ID` 续传、工具调用、HITL 审批/参数编辑/用户输入恢复、异步合规审核（放行 0 写库，违规 CAS）与长期记忆提炼/召回。 |
+| 03 | [`03-conversations.md`](./03-conversations.md) | `domains/chat` / `features/conversations`（会话侧栏与消息列表） | `conversation.threads`（协同清理 `conversation.messages`） | 会话线程 CRUD、置顶、重命名、自动标题、明文历史消息分页查询，以及 Android `/api/chat-thread/*` 兼容接口。 |
+| 04 | [`04-runs-and-memory.md`](./04-runs-and-memory.md) | `domains/chat` + `ai-runtime/{graph,context}` + `infra/rabbitmq_worker` / `features/conversations` + `features/diagnostics` | `conversation.{run_attempts,messages,tool_calls,hitl_requests}`、`memory.{entries,extraction_jobs}` | 轻量无锁 `AgentLoop`、流式 SSE 对话与 `Last-Event-ID` 续传、工具调用、HITL 审批/参数编辑/用户输入恢复、异步合规审核（放行 0 写库，违规 CAS）与长期记忆提炼/召回。 |
 | 05 | [`05-knowledge.md`](./05-knowledge.md) | `domains/knowledge` + `infra/{milvus_v2,minio_s3,rabbitmq_worker}` / `features/knowledge` | `knowledge.{user_settings,bases,documents,ingestion_jobs,parent_chunks}` | 知识库 CRUD、用户 MinerU 凭据管理、文档上传至 MinIO、入库租约与 `q.knowledge.ingest` Worker、50 字 Contextual Retrieval、父子切块、Milvus 稠密+稀疏混合召回 + RRF + Reranker + 页码溯源。 |
 | 06 | [`06-voice.md`](./06-voice.md)<br/>（SSOT 见 [`../voice/`](../voice/architecture.md)） | `crates/voice-media` + `crates/pstn-bridge` + `domains/{voice,pstn}` / `features/conversations` | `identity.{voice_profiles,user_pstn_personas,pstn_contacts,pstn_call_templates}`、`conversation.{pstn_calls,pstn_call_events}` | LiveKit WebRTC 令牌与媒体会话、`voice-media`（`:18201`，`MemoryMax=3G`）Silero VAD v5 + 后台流式 Paraformer + 双信号神经判停（`:18202`，`MemoryMax=1536M`）+ SenseVoiceSmall 精修 + 两阶段打断、本地 GPU 多引擎 TTS 网关（`:19880`，`MemoryMax=8G`，默认 Qwen3-TTS 双工流，支持热切 CosyVoice3 / CosyVoice2，3 个本地克隆音色）+ 3 个 Edge-TTS 音色、首句问候快路径与并发预热、双端同构 9 态 FSM，以及 `pstn-bridge`（`:18203`）代打电话三方房间闭环。 |
 | 07 | [`07-console.md`](./07-console.md) | `domains/console` / `features/console` | `identity.{roles,permissions,role_permissions,user_roles}`、`system.{settings,system_prompts,announcements,mail_accounts,daily_metrics}` | 管理员控制台：用户管理（含 SEC-01 密码查看/重置与踢线）、角色与权限树、系统受控接口开关（含知识库入口联动 Milvus 启停）、系统提示词版本与重置、公告、发信邮箱池与连通测试、本地 TTS 引擎切换与启停、日维度运行指标看板及 Android `/api/console/*` 兼容。 |
@@ -46,7 +46,7 @@ Layer 3（编排/管理）: 04-runs-and-memory（依赖 09, 01, 02, 03, 05）
 
 ---
 
-## 3. 全栈模块落地状态矩阵（核实基线：2026-12-16）
+## 3. 全栈模块落地状态矩阵（核实基线：2026-12-17）
 
 > 所有业务模块均已完成代码模块化拆分（单文件 `<= 650` 行）并接入真实 PostgreSQL 16、Redis 7、MinIO、Milvus 与 RabbitMQ 生产链路：
 

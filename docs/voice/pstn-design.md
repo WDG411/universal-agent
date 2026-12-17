@@ -15,7 +15,7 @@
 2. **业务与发版安全红线**：
    - 所有新增源码单文件严格 `<= 650` 行；数据库零物理外键；网关与运维侧**零后台定时轮询探活**（按需查询 `/api/pstn/status` + DataChannel 实时状态推送）。
    - 主干 `main` 云端构建统一由 `.github/workflows/server-release.yml` 打包 `gateway-server` / `voice-media` / `pstn-bridge` 与前端产物并发布至 `server-latest`，宿主机由 `deploy-from-release.sh` 校验并原子切换（校验失败自动回滚）。
-   - Android 客户端对 `/api/pstn/status` 返回 `404` 执行静默特性降级，确保后端切回 `main` 基线时客户端常规聊天与语音通话 100% 正常。
+   - Android 客户端对 `/api/pstn/status` 返回 `404` 执行静默特性降级，确保后端未启用 PSTN 能力时客户端常规聊天与语音通话 100% 正常。
 
 ---
 

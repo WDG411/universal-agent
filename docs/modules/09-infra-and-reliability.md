@@ -45,7 +45,7 @@
 | **RabbitMQ Outbox 三阶段中继** | `infra/pg_outbox.rs` & `infra/rabbitmq_worker/outbox_relay.rs` | `FOR UPDATE SKIP LOCKED` 认领 `pending`/过期租约 `processing` → `lapin` Publisher Confirms 发布 → 批量回写与指数退避 |
 | **RabbitMQ 拓扑与幂等消费** | `infra/mq.rs` & `infra/rabbitmq_worker/{mod,consumers,ingest,pstn_recording}.rs` | 自动声明 `agent.events`/`agent.retry`/`agent.dlx` 3 交换机与 6 条业务队列（含 `q.mail.send`、`q.pstn.recording`）、`q.retry.{10s,60s,300s}` 三级延迟重试、`q.dead_letter` 死信队列及 `infra.consumed_events` 租约幂等 |
 | **AWS SigV4 MinIO 与 Milvus v2** | `infra/minio_s3.rs` & `infra/milvus_v2.rs` | 支持流式对象读写、按前缀批量清理断点，以及 Milvus v2 混合向量检索与按标量条件清理 |
-| **并发健康探针与优雅停机** | `infra/health_probe.rs` & `server/http_server/mod.rs` | `/health` 零 I/O 秒回、`/health/ready` 并发 3s 超时按需探测；监听 `SIGTERM`/`SIGINT` 执行 5s 在途请求优雅排空 |
+| **并发健康探针与优雅停机** | `infra/health_probe.rs` & `server/http_server/mod.rs` | `/health` 零 I/O 秒回、`/health/ready` 并发 3s 超时按需探测；监听 `SIGTERM`/`SIGINT` 主动关闭长连接 SSE 并执行 `HTTP_GRACEFUL_DRAIN_SECS=6s` 在途请求优雅排空 + RabbitMQ 10s 排空 |
 
 ## 3. 数据模型与存储映射
 
@@ -67,16 +67,17 @@
 
 | 类型 | 名称 | 参数 / 绑定规则 | 并发 / 用途 |
 | :--- | :--- | :--- | :--- |
-| Exchange（Topic） | `agent.events` | `durable=true`, `alternate-exchange=agent.ae` | 主业务事件交换机 |
+| Exchange（Topic） | `agent.events` | `durable=true` | 主业务事件交换机 |
 | Exchange（Direct） | `agent.retry` | `durable=true` | 阶梯延迟重试路由交换机 |
 | Exchange（Direct） | `agent.dlx` | `durable=true` | 耗尽重试后的死信交换机 |
-| Exchange（Fanout） | `agent.ae` | `durable=true` | 兜底无匹配队列的孤儿消息，直转 `agent.dlq` |
-| Queue（业务） | `q.resource.cleanup` | 绑定 `agent.events` (`resource.cleanup.#`) | `prefetch=4`，异步清理 Milvus 向量与 MinIO 对象/前缀 |
-| Queue（业务） | `q.knowledge.ingest` | 绑定 `agent.events` (`knowledge.ingest.#`) | `prefetch=1`，文档解析与向量化重任务 |
-| Queue（业务） | `q.chat.compliance` | 绑定 `agent.events` (`chat.compliance.#`) | `prefetch=4`，对话合规异步审核 |
-| Queue（业务） | `q.memory.extract` | 绑定 `agent.events` (`memory.extract.#`) | `prefetch=2`，文字聊天长期记忆提炼 |
-| Queue（重试） | `q.retry.10s` / `q.retry.60s` / `q.retry.300s` | 绑定 `agent.retry` (`retry.{10s,60s,300s}`)，`x-message-ttl={10000,60000,300000}`，`x-dead-letter-exchange=agent.events` | 三级阶梯延迟重试，TTL 到期自动回流主交换机 |
-| Queue（死信） | `agent.dlq` | 同时绑定 `agent.dlx` (`dlq`) 与 `agent.ae` | 死信持久化队列，供告警巡检与人工/自动化回放 |
+| Queue（业务） | `q.resource.cleanup` | 绑定 `agent.events`（`q.resource.cleanup` + 重试回流键） | 异步清理 Milvus 向量与 MinIO 对象/前缀 |
+| Queue（业务） | `q.knowledge.ingest` | 绑定 `agent.events`（`q.knowledge.ingest` + 重试回流键） | 文档解析与向量化重任务 |
+| Queue（业务） | `q.chat.compliance` | 绑定 `agent.events`（`q.chat.compliance` + 重试回流键） | 对话合规异步审核 |
+| Queue（业务） | `q.memory.extract` | 绑定 `agent.events`（`q.memory.extract` + 重试回流键） | 文字聊天长期记忆提炼 |
+| Queue（业务） | `q.mail.send` | 绑定 `agent.events`（`q.mail.send` + 重试回流键） | 注册验证码与异步邮件池发送 |
+| Queue（业务） | `q.pstn.recording` | 绑定 `agent.events`（`q.pstn.recording` + 重试回流键） | PSTN 接通后单声道 WAV → M4A 转码与 MinIO 归档 |
+| Queue（重试） | `q.retry.10s` / `q.retry.60s` / `q.retry.300s` | 绑定 `agent.retry`（`retry.{10s,60s,300s}` 与 `retry.{10s,60s,300s}.<queue>`），`x-message-ttl={10000,60000,300000}`，`x-dead-letter-exchange=agent.events` | 三级阶梯延迟重试，TTL 到期自动回流原业务队列 |
+| Queue（死信） | `q.dead_letter` | 绑定 `agent.dlx`（`q.dead_letter`、各业务队列名与重试路由键） | 死信持久化队列，供告警巡检与人工/自动化回放 |
 
 ### 3.3 Redis、MinIO 与 Milvus 资源命名
 
@@ -87,7 +88,7 @@
 - **Redis 缓存与控制键**：`{prefix}:rbac:*`、`{prefix}:console:*`、`{prefix}:sys:*`、`{prefix}:analytics:*`、`{prefix}:ratelimit:{scope}:{digest}`、`{prefix}:idempotency:{scope}:{actor_id}:{sha256}`、`{prefix}:email_{code,cooldown,attempts}:{purpose}:{sha256}`。
 - **MinIO 桶与键规范**（强制 `minio://{bucket}/{object_key}` URI）：
   - `knowledge-documents`：原文 `{user_id}/{kb_id}/{doc_id}{ext}`；解析断点 `_checkpoints/{doc_id}/...`（GC 对非 `processing`/`failed` 文档且超过 24h 的断点自动回收）。
-  - `voice-models`：私有音色 `{user_id}/{voice_id}.zip` 及声纹特征；`system/*` 前缀受 GC 白名单保护绝不误删。
+  - `voice-models`（代码默认 `voice-prompts`，按 `MINIO_VOICE_BUCKET` 配置）：私有音色 `{user_id}/{voice_id}.zip`、声纹特征与 PSTN 通话录音 `pstn-recordings/{user_id}/{call_id}.m4a`；`system/*` 前缀受 GC 白名单保护绝不误删。
 - **Milvus 集合规范**：按嵌入模型与 `catalog_id` 隔离集合，标量元数据强制包含 `user_id`、`kb_id`、`doc_id`、`parent_id`，支持 Dense + 中文 BM25 混合检索与按表达式异步清理。
 
 ### 3.4 本地与生产中间件端口绑定契约（`deploy/docker-compose.yml`）
@@ -100,8 +101,9 @@
 - LiveKit SFU：`127.0.0.1:7880`（HTTP/WS）/ `7881`（TCP）/ `50000-50100/udp`（WebRTC 媒体）
 - `gateway-server`：`127.0.0.1:18000`（`MemoryMax=1536M`）
 - `voice-media`：`127.0.0.1:18201`（`MemoryMax=3G`）
+- `pstn-bridge`：`127.0.0.1:18203`（`MemoryMax=256M`，BlueZ HFP-HF / WebRTC APM / 接通后录音）
 - `agent-turn-detector.service`：`127.0.0.1:18202`（`MemoryMax=1536M`，Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl）
-- `cosyvoice-tts.service`：`127.0.0.1:19880`（`MemoryMax=8G`，`COSYVOICE_TOKEN_HOP_LEN=25`，`/ws/tts` 双向流 + `/tts` 试听/预热）
+- `cosyvoice-tts.service`：`127.0.0.1:19880`（`MemoryMax=8G`，默认 Qwen3-TTS 原生双工流，支持热切 CosyVoice3 / CosyVoice2，`/ws/tts` 双向流 + `/tts` 试听/预热）
 
 ---
 
@@ -119,8 +121,8 @@
 - **HTTP 写接口幂等头**：关键创建接口支持可选 `Idempotency-Key`（截断上限 128 字符）；并发重入返回 `409 IDEMPOTENCY_IN_PROGRESS`，已完成 5 分钟内重放直接返回首次结果，Redis 不可达时降级放行不阻塞写业务。
 
 ### 4.3 运维侧 DLQ 检视与回放契约（目标扩展）
-- `GET /api/console/infra/dlq`（权限 `system:settings:write`）：查看 `agent.dlq` 堆积条数与前 N 条死信元数据（`event_key`、`x-original-routing-key`、`x-retry-count`、脱敏 `payload` 摘要）。
-- `POST /api/console/infra/dlq/replay`（权限 `system:settings:write`）：按 `event_keys` 或 `limit` 将 `agent.dlq` 消息剥离旧 `cc`/`bcc`/`x-death` 头、重置 `x-retry-count=0` 后重新发布至 `agent.events`（路由键取 `x-original-routing-key`）。
+- `GET /api/console/infra/dlq`（权限 `system:settings:write`）：查看 `q.dead_letter` 堆积条数与前 N 条死信元数据（`event_key`、`x-original-routing-key`、`x-retry-count`、脱敏 `payload` 摘要）。
+- `POST /api/console/infra/dlq/replay`（权限 `system:settings:write`）：按 `event_keys` 或 `limit` 将 `q.dead_letter` 消息剥离旧 `cc`/`bcc`/`x-death` 头、重置 `x-retry-count=0` 后重新发布至 `agent.events`（路由键取 `x-original-routing-key`）。
 
 ### 4.4 Host Caddy `:443` 反向代理路由契约
 
@@ -166,7 +168,7 @@
    - 未返回行：说明已 `completed` 或另一存活消费者正在租约期内处理，直接跳过并 ACK；
    - 返回行：释放 DB 连接，无锁执行业务 Handler：
      - **执行成功**：短事务更新为 `status='completed', lease_until=NULL`，随后向 RabbitMQ 发送 ACK；
-     - **执行异常**：删除 `status='processing'` 占位行并向上抛错，由 Broker 按 `select_retry_routing_key(retry_count, max_retries=3)` 转发至 `q.retry.{10s,60s,300s}` 或 `agent.dlq`；
+     - **执行异常**：删除 `status='processing'` 占位行并向上抛错，由 Broker 按 `select_retry_routing_key(retry_count, max_retries=3)` 转发至 `q.retry.{10s,60s,300s}` 或 `q.dead_letter`；
      - **进程中途 SIGKILL/OOM**：占位行留在 `processing`，300s 租约到期后由重投消息合法接管，彻底消除永久丢消息黑洞。
 
 ### 5.4 故障隔离与可靠性红线
@@ -183,7 +185,7 @@
 | :--- | :--- | :--- |
 | **单元测试（Rust）** | `OutboxRelay` 三阶段 + 连接级短路：3 条待发消息，第 2 条触发 `BrokerError::Connection` | 第 1 条变 `published`；第 2 条 `attempts=1` 回 `pending`；第 3 条未触达 Broker、`attempts=0` 释放租约回 `pending` |
 | **单元测试（Rust）** | `OutboxRelay` 租约过期回收：`status='processing'` 且 `locked_until <= now` | 下一次 `claim_lease` 成功接管并发布 |
-| **单元测试（Rust）** | RabbitMQ 重试路由与头清洗：`retry_count=0/1/2/3`；原始头含 `cc`/`bcc`/`x-death` | 依次路由至 `retry.10s`、`retry.60s`、`retry.300s`、`agent.dlx/dlq`；转发头自动剥离旧路由与死亡头 |
+| **单元测试（Rust）** | RabbitMQ 重试路由与头清洗：`retry_count=0/1/2/3`；原始头含 `cc`/`bcc`/`x-death` | 依次路由至 `retry.10s`、`retry.60s`、`retry.300s`、`agent.dlx / q.dead_letter`；转发头自动剥离旧路由与死亡头 |
 | **单元测试（Rust）** | `ResourceCleanupConsumer` 部分失败幂等：Milvus 成功但 MinIO 超时 | 不写入 `completed`；MinIO 恢复重试后仅清理剩余对象并标记 `completed`；再次重复投递返回 `DuplicateSkipped`（零外部调用） |
 | **集成测试（PG + RabbitMQ）** | `PgConsumedEventStore` 模拟消费者崩溃（留存过期 `processing` 行）后重投 | 租约到期后新消费者成功抢占并完成业务，更新为 `completed` |
 | **集成测试（GC + Maintenance）** | 造入超期 25h MinIO 孤儿文件、1h 新上传文件、35 天 `run_attempts`、15 天 `outbox_events`（2500 条），运行 `PeriodicMaintenanceRunner::run_once` | 仅删除 25h 孤儿与超期历史（分 3 批删完 2500 条 Outbox）；1h 新文件与 `system/*` 音色完好无损；单任务注入异常不中断其余任务 |

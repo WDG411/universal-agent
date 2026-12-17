@@ -1,8 +1,8 @@
 # agent-react 全栈总架构与文件结构设计文档
 
-> **文档日期**：2026-12-16（全量对齐全 Rust 四成员 Workspace、38 表基线与 PSTN 代打电话生产架构）  
-> **适用仓库**：`agent-react`（只读对齐 `repo-android` 客户端与 `ops-repo` Dell G15 生产运维配置）  
-> **权威基线**：`Cargo.toml`、`deploy/migrations/001_schema.sql`、`deploy/docker-compose.yml`、`Makefile`、`ops-repo/nodes/debian/` 及历史提交 `f5a4fd9`
+> **文档日期**：2026-12-17（全量对齐全 Rust 四成员 Workspace、38 表基线、PSTN 代打电话与录音回放生产架构）  
+> **适用仓库**：`agent-react`（只读对齐 `agent-react-android` 客户端与 `agent-react-ops` Dell G15 生产运维配置）  
+> **权威基线**：`Cargo.toml`、`deploy/migrations/001_schema.sql`、`deploy/docker-compose.yml`、`Makefile`、`agent-react-ops/nodes/debian/` 及历史提交 `f5a4fd9`
 
 ---
 
@@ -17,7 +17,7 @@
   - `cosyvoice-tts.service`（本地 GPU 多引擎 TTS 网关，监听 `127.0.0.1:19880`，`MemoryMax=8G`，默认 `Qwen3-TTS` 原生双工流，控制台支持热切 `CosyVoice3` / `CosyVoice2`），提供 `/ws/tts` 双向 WebSocket 流式合成与 `/tts` 试听/预热；
   - `agent-turn-detector.service`（CPU ONNX 双信号神经判停，监听 `127.0.0.1:18202`，`MemoryMax=1536M`），融合 Smart Turn v3.2 与 LiveKit turn-detector v0.4.1-intl。
 - **React 19 Web 客户端（Host Caddy 直出，无 nginx）**：基于 React 19 + TypeScript + Vite + Tailwind CSS v4 构建，静态产物直接发布至宿主机 `/srv/agent-react-web`，由宿主机 `caddy.service` 直出（传统容器化 nginx `agent-react-web.service` 已退役）。
-- **Android 原生客户端**：基于 Kotlin + Jetpack Compose + OkHttp + LiveKit SDK（位于 `repo-android/android/`），与 Web 共享同一套 `gateway-server` HTTP/SSE/WebRTC 控制面契约，并保留历史移动端路径兼容。
+- **Android 原生客户端**：基于 Kotlin + Jetpack Compose + OkHttp + LiveKit SDK（位于 `agent-react-android/android/`），与 Web 共享同一套 `gateway-server` HTTP/SSE/WebRTC 控制面契约，并保留历史移动端路径兼容。
 
 ### 1.2 核心设计原则（不可违背的工程铁律）
 
@@ -60,6 +60,7 @@ flowchart TB
     subgraph HostUser["Dell G15 宿主机 · systemd (--user)"]
         Gateway["agent-react-gateway.service<br/>Rust gateway-server · 127.0.0.1:18000<br/>HTTP/SSE API · Outbox Relay · MQ Workers"]
         VoiceMedia["agent-react-voice-media.service<br/>Rust voice-media · 127.0.0.1:18201 (MemoryMax=3G)<br/>Silero VAD v5 · Paraformer · SenseVoice · 两阶段打断"]
+        PstnBridge["agent-react-pstn-bridge.service<br/>Rust pstn-bridge · 127.0.0.1:18203 (MemoryMax=256M)<br/>BlueZ HFP-HF · WebRTC APM · 接通后录音"]
         TurnDetector["agent-turn-detector.service<br/>双信号神经判停 · 127.0.0.1:18202 (MemoryMax=1536M)<br/>Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl"]
         LiveKit["agent-react-livekit.service<br/>livekit-server (宿主二进制优先)<br/>127.0.0.1:7880 信令 · 7881 TCP · 50000-50100 UDP"]
         CosyVoice["cosyvoice-tts.service<br/>多引擎本地 GPU TTS 网关 (MemoryMax=8G)<br/>127.0.0.1:19880 (Qwen3-TTS / CosyVoice3 / CosyVoice2)"]
@@ -92,7 +93,9 @@ flowchart TB
     Caddy -->|"反代 :19100 / :19101"| OpsSvcs
 
     Gateway <-->|"HTTP /v1/sessions/* :18201 & voice-{prepare,commit}"| VoiceMedia
+    Gateway <-->|"HTTP /v1/calls/* :18203 & /api/pstn/internal/*"| PstnBridge
     VoiceMedia <-->|"Room/Track/DataChannel :7880"| LiveKit
+    PstnBridge <-->|"三方房间音轨/DataChannel :7880"| LiveKit
     VoiceMedia -->|"POST /v1/turn-predict :18202 (160ms)"| TurnDetector
     VoiceMedia <-->|"WS /ws/tts 双向流 & /tts :19880"| CosyVoice
     VoiceMedia -->|"持久 HTTP/2 SSE 直连"| LLM
@@ -132,7 +135,7 @@ flowchart TB
 
 ## 3. Rust Workspace 实际分层与文件结构树
 
-### 3.1 四成员 Crate 职责总览（2026-12-16 现役结构）
+### 3.1 四成员 Crate 职责总览（2026-12-17 现役结构）
 
 当前 Cargo Workspace（`Cargo.toml`）包含 **4 个成员**，全部源码单文件严格控制在 `<= 650` 行：
 
@@ -141,7 +144,7 @@ flowchart TB
 | `gateway-server` | `crates/gateway-server/` | 二进制（`:18000`） | 按 `core/`、`infra/`、`domains/{auth,chat,console,knowledge,models,pstn,updates,voice}/`、`server/` 四层分域组织的控制面网关、AgentLoop 与 MQ Workers |
 | `ai-runtime` | `crates/ai-runtime/` | 共享库 | 对话路由状态图（`graph/{mod,routing,tests}.rs`）与上下文预算裁剪（`context.rs`） |
 | `voice-media` | `crates/voice-media/` | 二进制（`:18201`） | 独立 LiveKit WebRTC 全双工语音媒体引擎（Silero VAD v5 + Paraformer + 双信号判停 + SenseVoiceSmall + 两阶段打断 + HTTP/2 直连 LLM + `/ws/tts` 双向流 + PSTN 外呼门控） |
-| `pstn-bridge` | `crates/pstn-bridge/` | 二进制（`:18203`） | 独立 PSTN 代打电话三方房间桥接网关（BlueZ HFP-HF / Mock 驱动、WebRTC AEC3/NS/HPF/AGC 与多相重采样、未接通静音门控） |
+| `pstn-bridge` | `crates/pstn-bridge/` | 二进制（`:18203`） | 独立 PSTN 代打电话三方房间桥接网关（BlueZ HFP-HF / Mock 驱动、WebRTC AEC3/NS/HPF/AGC 与多相重采样、未接通静音门控、接通后 16kHz 单声道录音旁路） |
 
 ### 3.2 现役 Rust Workspace 目录结构树
 
@@ -168,7 +171,7 @@ agent-react/
 │   │       │   ├── console/                # http/{mod,apis_analytics,mail_prompts,milvus_control,tts_engines,users_roles}.rs / pg/ / service.rs
 │   │       │   ├── knowledge/              # http/{mod,retrieve,upload}.rs / pg/
 │   │       │   ├── models/                 # http/{mod,mutations}.rs / bailian/{mod,presets}.rs / catalog.rs / catalog_pg.rs / ext/
-│   │       │   ├── pstn/                   # http.rs / persona_http.rs / assets_http.rs / assets_store.rs / call_control_http.rs / bridge_client.rs / policy.rs / prompt.rs / store.rs / summary.rs
+│   │       │   ├── pstn/                   # http.rs / persona_http.rs / assets_http.rs / assets_store.rs / call_control_http.rs / recording_http.rs / recording_store.rs / bridge_client.rs / policy.rs / prompt.rs / store.rs / summary.rs
 │   │       │   ├── updates/                # mod.rs / pg.rs
 │   │       │   └── voice/                  # mod.rs / pg.rs
 │   │       └── server/                     # http_server/{mod,sse,tests}.rs / router.rs / aligned/ / ext/
@@ -180,7 +183,7 @@ agent-react/
 │   ├── voice-media/                        # [二进制] 独立 LiveKit WebRTC 实时语音媒体引擎 (:18201, MemoryMax=3G)
 │   │   └── src/
 │   │       ├── main.rs / main_tests.rs / lib.rs
-│   │       ├── rtc/                        # mod.rs (SignalingBus) / registry.rs / room_session.rs / uplink.rs / turn_executor.rs
+│   │       ├── rtc/                        # mod.rs (SignalingBus) / registry.rs / room_session.rs / uplink.rs / turn_executor.rs / turn_tts.rs
 │   │       ├── rtc_control.rs              # 9 种 DataChannel 控制指令分发
 │   │       ├── signaling.rs                # serde_json 标准 Proto3 oneof JSON (13 下行 + 9 上行)
 │   │       ├── control_tags.rs             # PSTN 流式标签拦截 ([DTMF:X] / [END_CALL] / [END_CALL:<reason>])
@@ -191,7 +194,7 @@ agent-react/
 │   └── pstn-bridge/                        # [二进制] 独立 PSTN 三方房间桥接网关 (:18203, MemoryMax=256M)
 │       ├── build.rs & csrc/msbc_shim.c     # BlueZ libsbc + spandsp PLC C FFI 封装
 │       └── src/
-│           ├── main.rs / lib.rs / http_api.rs
+│           ├── main.rs / lib.rs / http_api.rs / recorder.rs
 │           ├── bridge_session.rs / bridge_io.rs
 │           ├── audio_dsp.rs                # WebRTC AudioProcessingModule (AEC3/NS/HPF/AGC) + AudioResampler
 │           └── driver/                     # mod.rs / bluez_hfp.rs / bluez_rfcomm.rs / bluez_sco.rs / hfp_at.rs / msbc.rs / mock.rs
@@ -215,7 +218,7 @@ frontend/src/
 │   └── components/                         # 通用 DataTable / PillBadge / Radix UI 封装
 └── features/                               # 6 大前端垂直业务域（eslint no-restricted-imports 强制隔离）
     ├── auth/                               # 登录、注册、邮箱验证码冷却与可用性校验
-    ├── chat/                               # 文字对话工作台、SSE 流式渲染、工具卡片、HITL 卡片、合规拦截卡片与语音通话覆盖层
+    ├── conversations/                      # 文字对话工作台、SSE 流式渲染、工具卡片、HITL 卡片、合规拦截卡片与语音通话覆盖层
     ├── models/                             # 平台连接、模型目录、职责绑定、百炼导入与连接测试
     ├── knowledge/                          # 知识库管理、文档上传入库进度 SSE、混合检索与 MinerU 凭据（受控开关关闭时自动隐藏）
     ├── console/                            # 管理控制台（大屏指标、用户与 SEC-02 密码查看、RBAC、受控接口开关、提示词、公告、邮箱池、本地 TTS 引擎切换）
@@ -232,10 +235,10 @@ frontend/src/
 | :--- | :--- |
 | `di/` | `AppContainer`：统一装配存储、网络、7 个领域 Repository、通讯录、媒体与 LiveKit/PSTN 语音协调器。 |
 | `core/network/` | `AuthorizedHttpTransport`（IPv6 优先 DNS、Bearer 注入与 `/api/auth/refresh` 单飞刷新）、`SecretTransport`（SEC-02 客户端信封解密）、`SseStreamClient`（`Last-Event-ID` 断线续传）、`PreferencesStore` 及 `models/*Models.kt`（7 份协议模型含 `PstnModels.kt`）。 |
-| `core/audio/` & `core/contacts/` & `voice/` | `VoiceCallForegroundService`、`VoicePreviewPlayer`、`DeviceContactsRepository`、`LiveKitVoiceTransport`、`VoiceCallController`（9 态不可变 FSM）、`VoiceSignalingCodec`、`PstnCallCoordinator`、`PstnCallStateReducer`、`PstnCallSignalingParser`、`PstnLiveKitObserver`。 |
+| `core/audio/` & `core/contacts/` & `voice/` | `VoiceCallForegroundService`、`VoicePreviewPlayer`、`PstnRecordingPlayerController`、`DeviceContactsRepository`、`LiveKitVoiceTransport`、`VoiceCallController`（9 态不可变 FSM）、`VoiceSignalingCodec`、`PstnCallCoordinator`、`PstnAssetsController`、`PstnBridgeStatusController`、`PstnCallStateReducer`、`PstnCallSignalingParser`、`PstnLiveKitObserver`。 |
 | `core/update/` & `core/media/` | `AppUpdater`、`AppUpdateCoordinator`、`DeviceMediaRepository`、`AttachmentMessageComposer`。 |
 | `data/repository/` | 7 大仓储：`AuthRepository`、`ChatRepository`、`ModelConsoleRepository`、`KnowledgeRepository`、`VoiceConfigRepository`、`AdminConsoleRepository`、`PstnCallRepository`。 |
-| `ui/` | Jetpack Compose 界面：`auth/`、`chat/`（含 `ChatInspectorDrawer`、`PstnTranscriptClassifier`、`PstnTranscriptItems`）、`models/`、`knowledge/`、`voice/`（含 `PstnCallSetupSheet`、`PstnCallMonitorOverlay`、`PstnAssetsCards`、`PstnPersonaEditorCard`）、`console/tabs/`（8 个管理 Tab 含 `TtsTab`）、`settings/`（含 `SettingsPstnSubPage`、`SettingsPstnDialogs`、`SettingsVoiceSubPage`）、`navigation/`、`theme/`。 |
+| `ui/` | Jetpack Compose 界面：`auth/`、`chat/`（含 `ChatInspectorDrawer`、`PstnTranscriptClassifier`、`PstnTranscriptItems`）、`models/`、`knowledge/`、`voice/`（含 `PstnCallSetupSheet`、`PstnContactsPickerCard`、`PstnGatewayStatusCard`、`PstnCallMonitorOverlay`、`PstnRecordingMiniPlayer`、`PstnCallReplaySheet`、`PstnAssetsCards`、`PstnPersonaEditorCard`）、`console/tabs/`（8 个管理 Tab 含 `TtsTab`）、`settings/`（含 `SettingsPstnSubPage`、`SettingsPstnDialogs`、`SettingsVoiceSubPage`）、`navigation/`、`theme/`（含顶部悬浮 `AppMessageHost` 与统一表单/确认弹窗 `FlDialogs`）。 |
 
 ### 5.2 Web 与 Android 统一 API 契约及保留的兼容路径
 
@@ -249,7 +252,7 @@ frontend/src/
 | **模型目录 (`models`)** | `GET /api/models`、`GET /api/models/list?include_secrets=`、`GET /api/meta/models`、`POST /api/models/platforms/{create,update,delete,import-bailian}`、`POST /api/models/{create,update,delete,set-role,test-connection}` | 完全一致 | 已全量接通 PG + SEC-01/02 + SSRF |
 | **知识库 (`knowledge`)** | `GET/POST /api/knowledge/bases`、`GET/POST/DELETE /api/knowledge/bases/{id}/documents`、`POST /api/knowledge/bases/{id}/search`、`GET/POST /api/knowledge/settings` | `GET /api/knowledge/list`、`POST /api/knowledge/{create,update,update-config,delete}`、`POST /api/knowledge/document-{upload,ingest,retry,toggle,delete,recommend-chunking}`、`POST /api/knowledge/retrieve`、`GET /api/knowledge/events` | 已全量接通 PG + MinIO + Milvus + MQ（受控开关关闭时返回 `403 API_DISABLED`） |
 | **实时语音 (`voice`)** | `GET /api/voice/{voices,config}`、`POST /api/voice/{sessions,preview,delete}` | `GET /api/voice/config`、`POST /api/voice/{preview,webrtc/session}`、`GET /api/voice/asr-model/{info,download,streaming-zipformer/download}` | 已全量接通 `voice-media` + TTS 网关 |
-| **PSTN 代打电话 (`pstn`)** | `GET /api/pstn/{status,persona,personas,templates,contacts,calls}`、`POST /api/pstn/{persona,personas,personas/delete,templates,templates/delete,contacts,contacts/delete,bluetooth/pair}`、`POST /api/pstn/calls/{prepare,start,takeover,dtmf,whisper,hangup}` | 与 Web 共享同一套 `/api/pstn/*` 接口（服务端切回 `main` 返回 `404` 时 Android 静默降级隐藏） | 已全量接通 PG + `pstn-bridge` + `voice-media` |
+| **PSTN 代打电话 (`pstn`)** | `GET /api/pstn/{status,persona,personas,templates,contacts,calls}`、`GET /api/pstn/calls/{by-thread/{thread_id},{call_id}/replay,{call_id}/recording}`、`POST /api/pstn/{persona,personas,personas/delete,templates,templates/delete,contacts,contacts/delete,bluetooth/pair}`、`POST /api/pstn/calls/{prepare,start,takeover,dtmf,whisper,hangup}` | 与 Web 共享同一套 `/api/pstn/*` 接口（当服务端未启用 PSTN 能力返回 `404` 时 Android 静默降级隐藏） | 已全量接通 PG + MinIO + MQ + `pstn-bridge` + `voice-media` |
 | **控制台 (`console`)** | `GET /api/admin/users`、`GET /api/admin/users/{id}/password`、`POST /api/admin/users/{id}/reset-password`、`GET /api/admin/roles`、`GET/POST/PATCH /api/admin/announcements` | `GET/POST /api/console/{users*,roles*,permissions,apis*,prompts*,mail-accounts*,announcements*,tts/*}`、`GET /api/announcements/active`、`GET /api/console/analytics/overview?days=` | 已全量接通 PG + Redis + TTS 网关 |
 | **应用更新 (`app_updates`)** | `POST /api/updates/android/webhook`、`GET /api/updates/android/{latest,check}`、`GET /api/streams/updates` | `POST /api/app/android-release/webhook`、`GET /api/app/android-release/{latest,events}` | 已全量接通 PG + Redis Streams |
 
@@ -322,57 +325,55 @@ frontend/src/
 
 ```mermaid
 flowchart BT
-    Infra["infra/*<br/>(pg / redis / mq / minio / milvus / llm / mail / crypto / outbound_guard)"]
-    AiRuntime["crates/ai-runtime<br/>(agent / rag / voice_bridge / workers / adapters)"]
-    Auth["modules/auth"]
-    Models["modules/models"]
-    Conversations["modules/conversations"]
-    Knowledge["modules/knowledge"]
-    Voice["modules/voice"]
-    Runs["modules/runs"]
-    Console["modules/console"]
-    AppUpdates["modules/app_updates"]
-    Http["http/* 传输层路由"]
+    Infra["infra/* + core/*<br/>(pg / redis_pool / mq / rabbitmq_worker / minio_s3 / milvus_v2 / llm / smtp / crypto / ssrf)"]
+    AiRuntime["crates/ai-runtime<br/>(graph / context)"]
+    Auth["domains/auth"]
+    Models["domains/models"]
+    Chat["domains/chat"]
+    Knowledge["domains/knowledge"]
+    Voice["domains/voice"]
+    Pstn["domains/pstn"]
+    Console["domains/console"]
+    Updates["domains/updates"]
+    Server["server/* (Axum HTTP/SSE 路由)"]
 
     Infra --> Auth
     Infra --> Models
-    Infra --> Conversations
+    Infra --> Chat
     Infra --> Knowledge
     Infra --> Voice
-    Infra --> Runs
+    Infra --> Pstn
     Infra --> Console
-    Infra --> AppUpdates
+    Infra --> Updates
 
-    AiRuntime --> Runs
-    AiRuntime --> Knowledge
-    AiRuntime --> Voice
+    AiRuntime --> Chat
 
     Auth --> Models
-    Auth --> Conversations
+    Auth --> Chat
     Auth --> Knowledge
     Auth --> Voice
-    Auth --> Runs
+    Auth --> Pstn
     Auth --> Console
 
     Models --> Knowledge
     Models --> Voice
-    Models --> Runs
+    Models --> Pstn
+    Models --> Chat
 
-    Conversations --> Runs
-    Knowledge --> Runs
+    Knowledge --> Chat
 
-    Auth --> Http
-    Models --> Http
-    Conversations --> Http
-    Knowledge --> Http
-    Voice --> Http
-    Runs --> Http
-    Console --> Http
-    AppUpdates --> Http
+    Auth --> Server
+    Models --> Server
+    Chat --> Server
+    Knowledge --> Server
+    Voice --> Server
+    Pstn --> Server
+    Console --> Server
+    Updates --> Server
 ```
 
 **强制边界约束**：
-1. `infra/*` 与 `crates/ai-runtime` 不得反向导入 `gateway-server/src/modules/*`。
+1. `infra/*`、`core/*` 与 `crates/ai-runtime` 不得反向导入 `gateway-server/src/domains/*`。
 2. `voice` 默认路径保持零 RAG / 零工具开销（`VOICE_RAG_ENABLED` 默认 `false`，作为运行时/会话级配置控制），默认语音热路径不耦合 `knowledge` 或 `memory`。
 3. `models` 删除平台或模型前，通过只读引用检查接口（`reference_guard`）核验 `knowledge.bases` 与 `identity.voice_profiles` 是否存在活跃引用，非 `force=true` 时拒绝删除；`models` 不直接操作其他模块表。
 4. `console` 对用户密码/会话的变更统一调用 `auth` Service，不绕过认证状态机直接改表。
@@ -385,16 +386,16 @@ flowchart BT
 2. **SEC-02（传输层 Fail-Closed 混合信封）**：
    - 客户端生成临时 RSA-2048 密钥对，将 SPKI DER 公钥经 Base64 编码放入 `X-Client-Pubkey` 请求头；服务端校验公钥合法性与长度范围（`256..=4096` 字节），用随机 AES-256 密钥加密敏感值并用客户端公钥包裹 AES 密钥，输出 `enc:v1:...`。
    - 缺失公钥一律返回 `null`（绝不降级明文）；非法或弱公钥一律返回 `400 INVALID_CLIENT_PUBKEY`。
-3. **出站 SSRF 防护（`infra/outbound_guard.rs`）**：
-   - 针对用户自定义的模型 `base_url`（含 `custom` / `ollama` 平台）与外部解析地址，请求发出前强制校验协议（仅允许 `http`/`https`，生产默认推荐 `https`）、解析目标 IP 并拦截回环地址（`127.0.0.0/8`、`::1`）、链路本地与云元数据网段（`169.254.0.0/16`、`fe80::/10`）、私有网段（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7`）及重定向绕过；仅显式白名单的本地受信服务（如内部 `:19880` CosyVoice2 或管理员显式放行的本机 Ollama）可豁免。
+3. **出站 SSRF 防护（`infra/ssrf.rs`）**：
+   - 针对用户自定义的模型 `base_url`（含 `custom` / `ollama` 平台）与外部解析地址，请求发出前强制校验协议（仅允许 `http`/`https`，生产默认推荐 `https`）、解析目标 IP 并拦截回环地址（`127.0.0.0/8`、`::1`）、链路本地与云元数据网段（`169.254.0.0/16`、`fe80::/10`）、私有网段（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7`）及重定向绕过；仅显式白名单的本地受信服务（如内部 `:19880` 本地 GPU TTS 网关或管理员显式放行的本机 Ollama）可豁免。
 4. **认证、RBAC 与最小暴露面**：
    - Access Token 为短期 HS256 JWT，Refresh Token 单次轮换并绑定可撤销 `identity.sessions`；Webhook 接口强制 HMAC-SHA256 签名验证与常量时间比对；宿主机中间件仅监听 `127.0.0.1`。
 
 ### 7.3 并发、幂等与可靠性约定
 
 - **无全局写锁的并发模型**：同一会话的多条请求与异步合规审核不再竞争全局 `RunGate` 锁；消息序号在事务内分配，合规结果仅在违规时执行原子条件更新（CAS），放行路径 0 写库。
-- **Transactional Outbox + 消费幂等**：业务删除（文档/知识库/音色/会话）与后台作业投递在同一 PostgreSQL 事务中写入 `infra.outbox_events`，由 `OutboxRelay` 租约拉取投递至 RabbitMQ；所有消费者（`q.resource.cleanup`、`q.knowledge.ingest`、`q.chat.compliance`、`q.memory.extract`）先在 `infra.consumed_events` 抢占 `(consumer, event_key)` 租约，失败走三级延迟重试与 DLQ，确保至少一次投递且最多一次生效。
-- **SSE 断线续传与优雅停机**：实时事件统一经 Redis Streams 扇出，前端与 Android 携带 `Last-Event-ID` 自动重放断线窗口事件；`gateway-server` 收到 `SIGTERM` 后在 `TimeoutStopSec=20s` 内平滑收尾活跃连接。
+- **Transactional Outbox + 消费幂等**：业务删除（文档/知识库/音色/会话）与后台作业投递在同一 PostgreSQL 事务中写入 `infra.outbox_events`，由 `OutboxRelay` 租约拉取投递至 RabbitMQ；所有消费者（`q.resource.cleanup`、`q.knowledge.ingest`、`q.chat.compliance`、`q.memory.extract`、`q.mail.send`、`q.pstn.recording`）先在 `infra.consumed_events` 抢占 `(consumer, event_key)` 租约，失败走三级延迟重试与 `q.dead_letter`，确保至少一次投递且最多一次生效。
+- **SSE 断线续传与优雅停机**：实时事件统一经 Redis Streams 扇出，前端与 Android 携带 `Last-Event-ID` 自动重放断线窗口事件；`gateway-server` 收到 `SIGTERM` 后经共享 `watch` 通道主动结束长连接 SSE，在 `HTTP_GRACEFUL_DRAIN_SECS = 6s` 内排空在途请求并等待 RabbitMQ 消费者排空（上限 `10s`，受 systemd `TimeoutStopSec=20s` 约束）。
 
 ### 7.4 本地验证门禁（`Makefile` / 原生命令）
 
@@ -404,7 +405,7 @@ flowchart BT
 | :--- | :--- | :--- |
 | `contracts` | 校验 `contracts/openapi.yaml`、`deploy/migrations/001_schema.sql` 存在性及 `protoc` 编译全部 `.proto` 文件 | 0 错误 |
 | `rust` | `RUSTFLAGS="-D warnings" cargo test --workspace` | 全 Workspace 编译 0 warning 且全部单测/集成测试通过 |
-| `frontend` | `npx tsc -b` + `npx eslint src -f json` + `npm test -- --run` | TypeScript 0 错误、ESLint 0 error、Vitest 全绿 |
+| `frontend` | `npx tsc -b` + `npx eslint src` + `npm test -- --run` | TypeScript 0 错误、ESLint 0 error、Vitest 全绿 |
 
 ### 7.5 架构落地里程碑总览
 

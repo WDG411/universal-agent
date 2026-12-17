@@ -1,7 +1,7 @@
 # 模块设计文档 05：知识库与混合 RAG 模块（Knowledge & Hybrid RAG）
 
-- **文档版本**：2026-12-16（已全量落地 PG + MinIO SigV4 + Milvus 混合检索 + MQ 租约入库）
-- **适用范围**：`crates/ai-runtime`、`crates/gateway-server`、`frontend/src/features/knowledge`、Android 知识库客户端
+- **文档版本**：2026-12-17（已全量落地 PG + MinIO SigV4 + Milvus 混合检索 + MQ 租约入库）
+- **适用范围**：`crates/gateway-server`（`domains/knowledge/*`、`infra/{minio_s3,milvus_v2}.rs`、`infra/rabbitmq_worker/ingest.rs`）、`frontend/src/features/knowledge`、Android 知识库客户端
 - **核对基线**：历史提交 `f5a4fd9`、数据库迁移 `deploy/migrations/001_schema.sql`、当前 Rust/React 实现
 
 ---
@@ -19,7 +19,7 @@
 
 ### 1.2 明确不做什么（边界红线）
 
-- **严禁进入实时语音链路**：`HybridRagPipeline::retrieve` 与 `MilvusHttpHybridStore::hybrid_search` 均显式接收 `ChatChannel`，遇到 `ChatChannel::Voice` 必须立即返回 `Err(RagError::VoiceChannelForbidden)`；实时语音通话不得触发知识库检索或挂载任何 RAG 工具。
+- **严禁进入实时语音链路**：默认实时语音路径（`VOICE_RAG_ENABLED = false`、`voice_fast` 路由）严格隔离知识库与长期记忆，实时语音通话不得触发知识库检索或挂载任何 RAG 工具。
 - **不负责长期用户记忆（Long-Term Memory）**：跨会话个人事实提炼与 `<30ms` 记忆召回由 `memory` Schema 与 `q.memory.extract` 独立负责，不混入知识库 `knowledge.*` 表与知识库 Milvus Collection。
 - **不将原始文件持久化在本地业务磁盘**：上传与解析临时文件仅允许存在于请求/任务级 `TemporaryDirectory`，所有原始文档与解析检查点（`_checkpoints/{doc_id}/`）一律持久化到 MinIO。
 - **不提供服务端公共 MinerU Token**：PDF/复杂版面云解析仅读取当前用户在 `knowledge.user_settings.mineru_token_ciphertext` 中保存的个人加密凭据。
@@ -28,16 +28,14 @@
 
 #### 核心架构组件与生产实现位置
 
-| 类型 / Trait | 所在文件 | 职责说明 |
+| 类型 / 模块 | 所在文件 | 职责说明 |
 | :--- | :--- | :--- |
-| `MinerUParser` | `crates/ai-runtime/src/rag.rs` | 文档解析适配抽象：`parse_document(doc_id, raw_bytes, mime_type) -> Result<ParsedDocument, RagError>` |
-| `ContextSummaryGenerator` / `DefaultContextSummarizer` | `crates/ai-runtime/src/rag.rs` | 为子块生成 `<=50` Unicode 字符上下文前缀（`CONTEXT_PREFIX_MAX_CHARS = 50`） |
-| `ParentChildChunker` | `crates/ai-runtime/src/rag.rs` | 父子分块器，保留 `SourceAnchor`（`doc_id`, `doc_title`, `page_number`, `paragraph_start`, `paragraph_end`, `section_heading`） |
-| `HybridEmbedder` | `crates/ai-runtime/src/rag.rs` | 双路向量化抽象：`embed_dense(&str) -> Vec<f32>`、`embed_sparse(&str) -> SparseVector` |
-| `MilvusHybridStore` / `MilvusHttpHybridStore` | `crates/ai-runtime/src/{rag,prod_adapters}.rs` | Milvus v2 REST 混合存储与检索：`upsert_chunks`、`search_dense`、`search_sparse`、`get_parents`、`hybrid_search` |
-| `Reranker` | `crates/ai-runtime/src/rag.rs` | 跨编码器重排抽象：`rerank(query, candidates, top_n) -> Result<Vec<RerankedScore>, RagError>` |
-| `HybridRagPipeline` | `crates/ai-runtime/src/rag.rs` | 端到端入库与检索编排：`ingest_document(...)`、`retrieve(channel, kb_id, query)` |
-| `KnowledgeIngestWorker` / `IdempotencyStore` / `DocumentBlobReader` | `crates/ai-runtime/src/workers.rs` | `q.knowledge.ingest` 幂等消费者抽象 |
+| 知识库控制面与个人解析设置 | `crates/gateway-server/src/domains/knowledge/http/mod.rs` | 知识库 CRUD、文档管理、个人 MinerU 凭据（SEC-01/02）与 SSE 事件流 |
+| 文档上传与分块建议 | `crates/gateway-server/src/domains/knowledge/http/upload.rs` | Multipart 流式上传至 MinIO、失败补偿删除、分块策略建议与入库确认 |
+| 混合检索与引用组装 | `crates/gateway-server/src/domains/knowledge/http/retrieve.rs` | 稠密+稀疏双路召回、RRF 融合、跨编码器重排、父块回表与页码引用组装 |
+| PostgreSQL 仓储与作业状态机 | `crates/gateway-server/src/domains/knowledge/pg/{mod,types,tests}.rs` | `knowledge.*` 5 张表事务读写与 `FOR UPDATE SKIP LOCKED` 租约状态机 |
+| 异步入库 Worker 与父子切块 | `crates/gateway-server/src/infra/rabbitmq_worker/ingest.rs` | `q.knowledge.ingest` 幂等消费、解析断点、父子切块、上下文前缀与向量入库 |
+| 对象存储与向量库适配器 | `crates/gateway-server/src/infra/{minio_s3,milvus_v2}.rs` | AWS SigV4 MinIO 客户端与 Milvus v2 混合存储/检索/按表达式清理客户端 |
 
 #### `crates/gateway-server` 控制面与入库管线
 
@@ -53,13 +51,13 @@
 | `model_catalog` | 读取用户绑定的 `embedding`、`rerank`、`query_expansion`、`document_repair`、`chunking_advisor` 模型配置与 `catalog_id` 代际快照 |
 | `infra`（Outbox + RabbitMQ） | 写入 `infra.outbox_events` 路由 `knowledge.ingest.requested` 与 `resource.cleanup.requested`；通过 `infra.consumed_events` 保障消费幂等 |
 | `streams`（Redis Streams） | 发布用户级知识库入库状态变更事件（替代历史 PG LISTEN/NOTIFY 内存扇出），供前端 `/api/knowledge/events` SSE 实时刷新 |
-| `conversation`（文字对话 Agent） | 仅在 `ChatChannel::Text` 路径下通过 `HybridRagPipeline::retrieve` 注入带 `[doc_title p.X ¶Y-Z]` 锚点的参考上下文 |
+| `conversation`（文字对话 Agent） | 仅在文字对话路径下通过 `domains/knowledge/http/retrieve.rs` 混合检索注入带 `[doc_title p.X ¶Y-Z]` 锚点的参考上下文 |
 
 ---
 
 ## 2. 生产实现基线（已全量落地）
 
-以下能力均已在 `crates/gateway-server/src/domains/knowledge/` 与 `infra/{minio_s3,milvus_v2,rabbitmq_worker}.rs` 中完整实现：
+以下能力均已在 `crates/gateway-server/src/domains/knowledge/` 与 `infra/{minio_s3.rs,milvus_v2.rs,rabbitmq_worker/ingest.rs}` 中完整实现：
 
 | 能力域 | 生产实现机制 | 关键保障 |
 | :--- | :--- | :--- |
@@ -232,7 +230,7 @@
 
 ### 5.3 核心边界红线与资源预算
 
-1. **语音通道绝对隔离**：`ChatChannel::Voice` 传入检索管线时直接返回 `RagError::VoiceChannelForbidden`，不发任何 Milvus/Embedding 网络请求。
+1. **语音通道绝对隔离**：默认实时语音热路径（`VOICE_RAG_ENABLED = false`）严禁触发知识库检索，不发任何 Milvus/Embedding 网络请求。
 2. **多租户零越权**：所有 PG 查询必带 `WHERE user_id = $1`；所有 Milvus 检索必带 `user_id == {user_id}`；子块回表 PG 时校验 `knowledge.documents.status = 'ready' AND enabled = true AND user_id = $1`。
 3. **长外部 I/O 禁止持 DB 行锁**：上传 MinIO、调用 MinerU、LLM 修复与批量写入 Milvus（每批 `<=200` 条）期间不得持有 PostgreSQL `FOR UPDATE` 行锁，仅依赖会话级 `pg_try_advisory_lock` + 60s 租约（15s 心跳续期）。
 4. **模型代际切换防脏读**：终态提交前在短事务内按固定锁序（`model_catalog.models` -> `knowledge.bases` -> `knowledge.documents` -> `knowledge.ingestion_jobs`）复核 `catalog_id`；若代际已变则清理已写旧向量并重排至新代际，保留 MinIO `parsed.md` 避免重复解析。
@@ -246,10 +244,10 @@
 
 | 测试层次 | 用例编号与场景 | 预期结果 |
 | :--- | :--- | :--- |
-| **单元测试 (`ai-runtime`)** | `UT-RAG-01`：`ChatChannel::Voice` 调用 `HybridRagPipeline::retrieve` 与 `MilvusHttpHybridStore::hybrid_search` | 100% 返回 `Err(RagError::VoiceChannelForbidden)`，0 网络请求 |
-| **单元测试 (`ai-runtime`)** | `UT-RAG-02`：`ParentChildChunker` + `DefaultContextSummarizer` 切分中文长文档 | 每条子块 `context_prefix.chars().count() <= 50`，`SourceAnchor` 页码与起止段落精确匹配 |
-| **单元测试 (`ai-runtime`)** | `UT-RAG-03`：`reciprocal_rank_fusion` 融合稠密与稀疏命中 | 双路均命中的分块排名高于单路命中，分数严格符合 `sum(1/(60+rank))` |
-| **单元测试 (`ai-runtime`)** | `UT-RAG-04`：`DocumentRepairer` 安全护栏校验 | LLM 输出过短（`<45%`）或过度扩写（`>185%`）时自动丢弃修复结果并保留原文 |
+| **单元测试 (`gateway-server`)** | `UT-RAG-01`：`ChatChannel::Voice` 隔离校验与检索禁用 | 100% 拒绝语音通道调用检索，0 网络请求 |
+| **单元测试 (`gateway-server`)** | `UT-RAG-02`：Markdown 父子分块与上下文前缀截断 | 每条子块上下文前缀 `<= 50` 字符，`SourceAnchor` 页码与起止段落精确匹配 |
+| **单元测试 (`gateway-server`)** | `UT-RAG-03`：RRF 融合稠密与稀疏命中 | 双路均命中的分块排名高于单路命中，分数严格符合 `sum(1/(60+rank))` |
+| **单元测试 (`gateway-server`)** | `UT-RAG-04`：文档修复安全护栏校验 | LLM 输出过短（`<45%`）或过度扩写（`>185%`）时自动丢弃修复结果并保留原文 |
 | **集成测试 (`gateway-server`)** | `IT-KB-01`：SEC-02 `GET/POST /api/knowledge/settings` | 携带合法 `X-Client-Pubkey` 返回 `enc:v1:...` 密文；缺公钥返回 `mineru_token: null`；弱公钥返回 `400 INVALID_CLIENT_PUBKEY` |
 | **集成测试 (`gateway-server`)** | `IT-KB-02`：上传文件至 MinIO 后模拟 PG 写库失败 | 事务回滚且 MinIO 对象被同步补偿删除，不留孤儿文件 |
 | **集成测试 (`gateway-server`)** | `IT-KB-03`：多 Worker 并发领取 `knowledge.ingestion_jobs` 与租约过期接管 | `SKIP LOCKED` + `advisory_lock` 保证同一文档仅被 1 个 Worker 执行；租约失效后旧 Worker 提交返回 `LeaseLost` 且不覆盖新状态 |

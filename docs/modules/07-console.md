@@ -105,7 +105,7 @@
 
 ## 4. Web & Android 统一接口契约
 
-> **端侧边界**：管理控制台路由（`/api/console/*`）仅向具备对应细粒度权限的 Web 管理员开放；Android 客户端仅消费公开生效公告接口 `GET /api/announcements/active` 与配置刷新流 `GET /api/streams/config`。为平滑过渡，当前 `/api/admin/*` 路由可作为过渡别名，最终统一收口至 `/api/console/*`。
+> **端侧边界**：管理控制台路由（`/api/console/*`）向具备对应细粒度权限的 **Web 管理员与 Android 管理控制台（8 标签页 `ConsoleScreen` / `AdminConsoleRepository`）** 开放；普通登录用户（Web & Android）仅消费公开生效公告接口 `GET /api/announcements/active` 与配置刷新流 `GET /api/streams/config`。为平滑过渡，当前 `/api/admin/*` 路由可作为过渡别名，最终统一收口至 `/api/console/*`。
 
 ### 4.1 路由总览与 RBAC 权限矩阵
 

@@ -1,7 +1,7 @@
 # 模块设计文档 06：实时语音、克隆音色与 PSTN 代打电话模块
 
-- **文档版本**：2026-12-16
-- **适用范围**：`crates/voice-media/`（独立二进制，`:18201`）、`crates/pstn-bridge/`（独立二进制，`:18203`）、`crates/gateway-server/src/{domains/voice,domains/pstn,domains/chat/http,server/ext,server/aligned}.rs`、`frontend/src/features/conversations/`、Android 实时语音与代打电话客户端
+- **文档版本**：2026-12-17
+- **适用范围**：`crates/voice-media/`（独立二进制，`:18201`）、`crates/pstn-bridge/`（独立二进制，`:18203`）、`crates/gateway-server/src/{domains/voice/*,domains/pstn/*,domains/chat/http/*,server/ext/*,server/aligned/*}`、`frontend/src/features/conversations/`、Android 实时语音与代打电话客户端
 - **SSOT 专题文档**：
   - [全链路语音架构与低延迟三机制](../voice/architecture.md)
   - [双端同构 9 态状态机、两阶段打断与双信号判停](../voice/state-machine.md)
@@ -20,7 +20,7 @@
    - 提供内部 `/api/chat/voice-prepare`（统一 `PreparedChatTurn` + `VoiceConfig`，支持 `warmup: true` 无副作用预热）与 `/api/chat/voice-commit`（失败返 `500`，首轮自动生成会话标题）。
    - 提供 `/api/pstn/*` 代打电话全套治理接口（状态探测、多套第一人称分身档案、常用联系人、场景模板、蓝牙配对窗口、HITL 外呼确认单生成与启动、接管切换、DTMF、实时提词 `whisper`、挂断、接通/终态内部回调、HTTP Range 录音回放与双端字幕时间轴查询）。
 2. **独立实时媒体引擎（`voice-media :18201`，`MemoryMax=3G`）**：
-   - 模块化拆分于 `crates/voice-media/src/rtc/{mod.rs,registry.rs,room_session.rs,uplink.rs,turn_executor.rs}` + `SignalingBus`、`control_tags.rs`、`pstn_policy.rs`。
+   - 模块化拆分于 `crates/voice-media/src/rtc/{mod,registry,room_session,uplink,turn_executor,turn_tts}.rs` + `SignalingBus`、`control_tags.rs`、`pstn_policy.rs`。
    - **ASR 与判停链路**：Silero VAD v5（`min_silence_duration=0.10`，`ONSET_CONFIRM_MS=60ms`，`MIN_SPEECH_MS=120ms`，`SHORT_NOISE_DISCARD_MS=250ms`）+ 后台流式 **Paraformer**（仅辅助判停与打断确认，**不向前端推送 `transcript_partial` 草稿**）+ 双信号神经判停 `agent-turn-detector.service`（`127.0.0.1:18202`，`MemoryMax=1536M`，Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl，160ms 超时回退启发式）+ **SenseVoiceSmall** 句尾精修 + `UtteranceFilter` 滤噪。
    - **低延迟推理与播报**：首句问候 RAM 预合成快路径（`<10ms` TTFA）+ 进房/首句并发预热 + 持久 HTTP/2 直连上游 LLM SSE + 本地 GPU 多引擎 TTS 网关（`cosyvoice-tts.service` `:19880`，`MemoryMax=8G`，默认 `Qwen3-TTS` 原生双工流，支持热切 `CosyVoice3` / `CosyVoice2`）`/ws/tts` 双向流原生 24kHz mono s16le PCM + 20ms WebRTC Pacer。
 3. **独立 PSTN 电话桥接网关（`pstn-bridge :18203`，`MemoryMax=256M`）**：

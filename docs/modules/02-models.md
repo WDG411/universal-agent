@@ -1,6 +1,6 @@
 # 02 模型目录与上游路由模块（Model Catalog & Upstream Routing）设计文档
 
-> **文档版本**：2026-12-16（已全量落地 PostgreSQL + SEC-01/02 + SSRF + 百炼同步与连接测试）  
+> **文档版本**：2026-12-17（已全量落地 PostgreSQL + SEC-01/02 + SSRF + 百炼同步与连接测试）  
 > **基线对照**：历史基线 `f5a4fd9` × 数据库基线 `deploy/migrations/001_schema.sql` × 当前实现 `crates/gateway-server/src/{domains/models/*,infra/llm.rs,infra/ssrf.rs,core/crypto/*}` & `frontend/src/features/models/`
 
 ---
@@ -71,7 +71,7 @@ pub struct UserModelCatalogService { /* ... */ }
 // - import_bailian_models(user_id, platform_id, speech_only) -> Result<ImportBailianResult, ModelCatalogError>
 // - get_bailian_quotas(user_id, platform_id, force_refresh) -> Result<BailianQuotasResult, ModelCatalogError>
 
-/// 4. 上游多模态推理路由接口（crates/gateway-server/src/llm/）
+/// 4. 上游多模态推理路由接口（crates/gateway-server/src/infra/llm.rs）
 pub trait LlmProviderAdapter: Send + Sync {
     fn stream_chat(&self, target: &UpstreamChatTarget, messages: &[LlmChatMessage], on_delta: &mut dyn FnMut(ChatStreamDelta)) -> Result<ChatCompletionSummary, UpstreamError>;
     fn embed(&self, target: &UpstreamEmbeddingTarget, texts: &[String]) -> Result<Vec<Vec<f32>>, UpstreamError>;

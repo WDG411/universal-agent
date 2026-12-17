@@ -1,6 +1,6 @@
 # 实时语音全链路架构（SSOT）
 
-> **权威基线**：`crates/voice-media/src/rtc/*`、`crates/gateway-server/src/{domains/chat/http,server/ext,core/config}.rs`、`contracts/proto/agent/v2/voice_signaling.proto`  
+> **权威基线**：`crates/voice-media/src/rtc/*`、`crates/gateway-server/src/{domains/chat/http/*,server/ext/*,core/config.rs}`、`contracts/proto/agent/v2/voice_signaling.proto`  
 > **配套专题**：[状态机与打断/判停规范](./state-machine.md) · [语音通信协议规范](./protocol.md) · [PSTN 代打电话三方房间规范](./pstn-design.md) · [语音模块总览](../modules/06-voice.md)
 
 ---
@@ -74,7 +74,8 @@ crates/voice-media/src/
 │   ├── registry.rs         # VoiceEngine / VoiceEngineConfig / RAII 会话注册表 / 并发预热调度
 │   ├── room_session.rs     # LiveKit 房间生命周期、600s 空闲超时、24kHz 下行音轨发布与上行订阅
 │   ├── uplink.rs           # 16kHz 上行主循环：Silero VAD v5 + ASR + 双信号判停 + 两阶段打断 + PSTN 门控
-│   └── turn_executor.rs    # 严格串行回合执行器（取消旧轮次并 await 退出 -> 问候快路径或 LLM->TTS）
+│   ├── turn_executor.rs    # 严格串行回合执行器（取消旧轮次并 await 退出 -> 问候快路径或 LLM 调度）
+│   └── turn_tts.rs         # 本地 GPU TTS 双向流与 Edge-TTS 播报执行子模块
 ├── rtc_control.rs          # 客户端 9 种 DataChannel 控制指令分发与 MutableSessionState
 ├── asr_pipeline/           # TurnAsrPipeline（Dual/Zipformer/SenseVoice）+ UtteranceFilter 滤噪
 ├── vad_silero.rs           # Silero VAD v5 (Sherpa ONNX C-API，min_silence_duration=0.10)
@@ -103,7 +104,7 @@ sequenceDiagram
     participant VM as voice-media (:18201)
     participant TD as turn-detector (:18202)
     participant LLM as 上游 LLM (HTTP/2)
-    participant TTS as CosyVoice2 (:19880)
+    participant TTS as 本地 GPU TTS 网关 (:19880)
 
     C->>GW: POST /api/voice/sessions (voice_id, speed, conversation_id)
     GW->>VM: POST /v1/sessions/join (room_name, agent_token, user_jwt)
@@ -157,7 +158,7 @@ sequenceDiagram
 
 ### 4.1 首句问候 RAM 预合成快路径（`<10ms` TTFA）
 - **启动后台预热**：`voice-media` 启动时调用 `GreetingCache::spawn_prewarm()`，为默认克隆音色（`my_voice`、`my_voice_calm`、`my_voice_bright`）预先合成自然问候回复的 24kHz mono s16le PCM 缓存至内存。
-- **命中条件**：仅在会话内**首个有效用户轮次**（`is_first_valid_turn == true`）、用户文本通过 `is_pure_greeting()` 匹配纯短问候（长度 `<= 16` 字符且不含实质问题，自动剥离语气助词如“你好啊”→“你好”）、语速接近 `1.0`（`|speed - 1.0| <= 0.08`）且路由为 CosyVoice2 音色时触发。
+- **命中条件**：仅在会话内**首个有效用户轮次**（`is_first_valid_turn == true`）、用户文本通过 `is_pure_greeting()` 匹配纯短问候（长度 `<= 16` 字符且不含实质问题，自动剥离语气助词如“你好啊”→“你好”）、语速接近 `1.0`（`|speed - 1.0| <= 0.08`）且路由为本地 GPU 克隆音色（`local:cosyvoice2:*`）时触发。
 - **执行链路**：直接将 RAM 中 24kHz PCM 写入 `PlaybackBuffer`（TTFA `<10ms`），同时下发 `assistant_token`，后台异步调用 `/api/chat/voice-commit` 持久化 `user_text` 与 `assistant_text`，并在提交后立即触发一次并发预热以加速第 2 轮实质对话。
 
 ### 4.2 进房与首句并发预热（无副作用）
@@ -165,11 +166,11 @@ sequenceDiagram
   1. `room_session.rs` 完成 `Room::connect` 与本地音轨发布后立即触发（`reason = "room_join"`）；
   2. 首句问候快路径落库后再次触发（`reason = "greeting_fast_path"`）。
 - **无副作用 `warmup: true`**：`voice-media` 携带 `{"warmup": true}` 调用 `gateway-server` 的 `POST /api/chat/voice-prepare`。网关进入 `TurnPersistMode::DryRunWarmup`：共享完整的鉴权、路由图、模型解析与语音历史裁剪逻辑，但**不写入任何数据库消息**，以合成短输入 `"hi"` 生成探测载荷。
-- **双端并发预热**：`voice-media` 并发执行（a）向上游 LLM 发起短探测请求预热 HTTP/2 TLS 连接池与前缀缓存；（b）向 CosyVoice2 `:19880/tts` 发起短文本预热激活 GPU 推理图。
+- **双端并发预热**：`voice-media` 并发执行（a）向上游 LLM 发起短探测请求预热 HTTP/2 TLS 连接池与前缀缓存；（b）向本地 GPU TTS 网关 `:19880/tts` 发起短文本预热激活 GPU 推理图。
 
 ### 4.3 `voice-prepare` + 上游 LLM 持久 HTTP/2 直连 + `voice-commit`
 - **消除中间代理跳转**：常规轮次中，`voice-media` 先调用本地 `gateway-server` 的 `POST /api/chat/voice-prepare` 完成 JWT 鉴权、路由判定、模型密钥解析、语音历史裁剪与 `user` 消息落库，获取 `PreparedChatTurn`（包含上游 `url`、`api_key`、`payload_json`、`model_id`）。
-- **持久 HTTP/2 SSE**：`voice-media` 使用进程内复用的 HTTP/2 Keep-Alive 连接池直连上游 LLM 流式接口，省去网关逐包转发和重复 TLS 握手开销；收到的原始文本 delta 直接推入 CosyVoice2 `/ws/tts` 双向 WebSocket（跳过机械客户端分句，仅在 Edge-TTS 路由下启用 `ClauseSplitter`）。
+- **持久 HTTP/2 SSE**：`voice-media` 使用进程内复用的 HTTP/2 Keep-Alive 连接池直连上游 LLM 流式接口，省去网关逐包转发和重复 TLS 握手开销；收到的原始文本 delta 直接推入本地 GPU TTS 网关 `/ws/tts` 双向 WebSocket（跳过机械客户端分句，仅在 Edge-TTS 路由下启用 `ClauseSplitter`）。
 - **严格失败感知的 `voice-commit`**：轮次结束后异步调用 `POST /api/chat/voice-commit` 落库 `assistant_text`、记录 Token 额度，并在首轮会话仍为默认标题时触发自动标题生成；数据库写入失败时严格返回 HTTP `500`，绝不静默吞错。
 
 ---

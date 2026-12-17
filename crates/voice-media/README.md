@@ -23,7 +23,8 @@ crates/voice-media/src/
 │   ├── registry.rs         # VoiceEngine、VoiceEngineConfig、RAII 会话注册表、进房/首句并发预热
 │   ├── room_session.rs     # LiveKit 房间生命周期、600s 空闲超时、24kHz 音轨发布与上行订阅
 │   ├── uplink.rs           # 16kHz 上行主循环（Silero VAD v5 + Paraformer + 双信号判停 + 两阶段打断 + PSTN 门控）
-│   └── turn_executor.rs    # 严格串行 Turn 执行器（旧轮次取消并 await 退出 -> 问候快路径 / LLM->TTS）
+│   ├── turn_executor.rs    # 严格串行 Turn 执行器（旧轮次取消并 await 退出 -> 问候快路径 / LLM 调度）
+│   └── turn_tts.rs         # 本地 GPU TTS 双向流与 Edge-TTS 播报执行子模块
 ├── rtc_control.rs          # 客户端 9 种 DataChannel 控制指令分发与 MutableSessionState
 ├── signaling.rs            # serde_json 标准 Proto3 oneof JSON（13 下行事件 + 9 上行指令）
 ├── control_tags.rs         # PSTN 流式 LLM 控制标签拦截器（[DTMF:X] / [END_CALL] / [END_CALL:<reason>]）

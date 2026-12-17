@@ -8,7 +8,7 @@
 ## 1. 模块定位与边界
 
 ### 1.1 核心职责
-Android 应用更新发布模块负责打通 `repo-android` CI 构建流水线与终端 Android App 之间的自动化发版闭环：
+Android 应用更新发布模块负责打通 `agent-react-android` CI 构建流水线与终端 Android App 之间的自动化发版闭环：
 1. **Webhook 安全接收**：接收来自 GitHub Actions 或 Gitee 镜像发布流水线的发版回调，执行防时序攻击验签（HMAC-SHA256 签名 + 时间戳防重放，兼容 `X-Webhook-Secret` 过渡校验）。
 2. **可信下载源白名单治理**：严格校验 APK 下载地址必须为 `https://`，阻断 userinfo `@` 欺骗、非标准端口与非法跳转，仅放行受信任的 GitHub / Gitee 官方发行域。
 3. **版本持久化与历史追踪**：将每次合法发版幂等落库至 PostgreSQL `system.app_releases`（按 `(platform, version_code)` 唯一约束去重），并缓存最新版本元数据至 Redis。
@@ -16,7 +16,7 @@ Android 应用更新发布模块负责打通 `repo-android` CI 构建流水线�
 5. **实时新版本广播**：发版落库后向统一 Redis Streams `stream:system:updates` 写入 `android_release` 事件，支持在线客户端通过 SSE `Last-Event-ID` 断线续传实时弹窗提示。
 
 ### 1.2 不做什么（边界声明）
-- **不负责 APK 编译、签名与二进制文件托管**：APK 构建与签名由独立仓库 `repo-android` 的 CI 流水线完成，产物托管于 GitHub Release / Gitee Release，本模块仅存储元数据与 SHA-256 摘要，不中转大体积 APK 下载流量。
+- **不负责 APK 编译、签名与二进制文件托管**：APK 构建与签名由独立仓库 `agent-react-android` 的 CI 流水线完成，产物托管于 GitHub Release / Gitee Release，本模块仅存储元数据与 SHA-256 摘要，不中转大体积 APK 下载流量。
 - **不承担 Web 前端版本发布**：Web 端版本校验由 `docs/deploy-contract.md` 定义的 `<meta name="app-git-sha">` 与 `GET /health` 负责。
 - **不替代操作系统应用安装器**：本模块只提供可验证的下载 URL、`sha256` 校验值与 `mandatory` 策略，APK 落盘校验与安装引导由 Android 客户端执行。
 

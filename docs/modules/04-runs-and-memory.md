@@ -1,22 +1,22 @@
 # 04 - Agent 运行编排与长期记忆模块设计文档
 
 > **版本**：v2.1（生产落地版）  
-> **更新日期**：2026-12-16  
-> **对照基线**：历史提交 `f5a4fd9`、数据库冻结基线 `deploy/migrations/001_schema.sql`、现役 `crates/ai-runtime/src/{graph,context}.rs`、`crates/gateway-server/src/{domains/chat/*,infra/rabbitmq_worker/*,infra/streams.rs}` 与 `frontend/src/features/chat/`
+> **更新日期**：2026-12-17  
+> **对照基线**：历史提交 `f5a4fd9`、数据库冻结基线 `deploy/migrations/001_schema.sql`、现役 `crates/ai-runtime/src/{graph/*,context.rs}`、`crates/gateway-server/src/{domains/chat/*,infra/rabbitmq_worker/*,infra/streams.rs}` 与 `frontend/src/features/conversations/`
 
 ---
 
 ## 1. 模块定位与边界
 
 ### 1.1 核心职责
-本模块由 **Agent 运行编排**（`runs` + `ai_runtime::agent`）与 **长期记忆子系统**（`memory` + `ai_runtime::workers`）两部分组成，负责文字对话的完整推理生命周期与跨会话个性化记忆闭环：
+本模块由 **Agent 运行编排**（`domains/chat` + `ai-runtime/{graph,context}`）与 **长期记忆子系统**（`domains/chat` + `infra/rabbitmq_worker/consumers.rs`）两部分组成，负责文字对话的完整推理生命周期与跨会话个性化记忆闭环：
 1. **多角色模型路由（Role-Based Routing）**：基于用户在 `model_catalog.role_bindings` 配置的 `router`、`chitchat`、`normal`、`reviewer` 角色绑定，执行首轮/多轮意图分流（闲聊直出 vs 绑定工具的正常推理分支），并在首轮 `title_source = 'default'` 时顺带产出建议标题。
-2. **轻量无锁 Agent Loop 与工具调用循环**：复用 `crates/ai-runtime/src/agent.rs` 的无锁循环，支持 OpenAI 兼容流式 `delta.content` / `delta.reasoning_content` / `delta.tool_calls` 增量解析、有界步数控制（默认 `max_steps = 8`）、工具执行与 `conversation.tool_calls` 全生命周期落库。
+2. **轻量无锁 Agent Loop 与工具调用循环**：在 `domains/chat/http/streaming.rs` 与 `domains/chat/llm_stream/` 中实现无锁流式循环，支持 OpenAI 兼容流式 `delta.content` / `delta.reasoning_content` / `delta.tool_calls` 增量解析、有界步数控制（默认 `max_steps = 8`）、工具执行与 `conversation.tool_calls` 全生命周期落库。
 3. **运行尝试追踪与并发/取消控制**：每次发起或恢复对话均在 `conversation.run_attempts` 记录独立尝试（`start` / `resume`），维护 `running → completed | interrupted | cancelled | error` 终态与 `system.daily_metrics` 计数；提供 `Arc<AtomicBool>` 毫秒级主动取消与超时巡检回收。
 4. **HITL 人工审批挂起与恢复**：当命中 `requires_approval = true` 的敏感工具或 `ask_human` 工具时，无锁挂起并将 `HitlSuspension` 快照落库 `conversation.hitl_requests`，前端渲染审批卡片；用户提交决策后通过流式恢复接口继续执行后续推理，不再持有任何会话锁。
 5. **统一 SSE 增量推送与 `Last-Event-ID` 断线续传**：所有运行事件边生成边推送到 HTTP chunked SSE 流并同步写入 Redis Streams `stream:run:{run_id}` / `stream:chat:{thread_id}`，弱网断线后凭 `Last-Event-ID` 校验归属并增量追尾补拉。
 6. **引用溯源 `citation` 事件闭环**：知识库检索工具 `search_knowledge_base` 返回的命中来源快照同步发射 `citation` SSE 事件，并持久化至 `conversation.messages.metadata.citations`，支撑前端脚标编号与右侧页码高亮定位。
-7. **长期记忆异步提炼与 `<30ms` 召回注入**：每轮文字对话完成后经 Outbox → RabbitMQ `q.memory.extract` 异步抽取用户长期记忆落库 `memory.entries` + `memory.extraction_jobs` + Milvus；新轮次推理前通过 `FastMemoryRecallInjector` 在 `<30ms` 预算内召回相关记忆并注入 System Prompt。
+7. **长期记忆异步提炼与 `<30ms` 召回注入**：每轮文字对话完成后经 Outbox → RabbitMQ `q.memory.extract` 异步抽取用户长期记忆落库 `memory.entries` + `memory.extraction_jobs` + Milvus；新轮次推理前通过快速记忆召回路径在 `<30ms` 预算内召回相关记忆并注入 System Prompt。
 
 ### 1.2 明确不做什么（边界红线）
 - **长期记忆与 RAG 默认不进入语音链路**：`VOICE_RAG_ENABLED` 默认关闭（运行时可配置），默认语音路径不注入长期记忆与知识库检索。
@@ -73,7 +73,7 @@ pub trait MemoryEntryStore: Send + Sync {
 ### 1.4 跨模块依赖关系
 - **依赖 03（会话管理模块）**：归属校验、读取历史明文消息、追加新消息、更新自动标题、刷新 `updated_at`。
 - **依赖模型目录模块（`UserModelCatalogService`）**：按角色解析真实上游模型、解密平台 API Key、记录 `quota_used` 与 403 免费额度耗尽熔断标记 `quota_exhausted`。
-- **依赖知识库 RAG 模块（`ai_runtime::rag::HybridRagPipeline`）**：通过 `search_knowledge_base` 工具执行稠密+稀疏混合召回与重排，返回来源快照用于 `citation` 事件。
+- **依赖知识库 RAG 模块（`domains/knowledge` + `infra/milvus_v2.rs`）**：通过 `search_knowledge_base` 工具执行稠密+稀疏混合召回与重排，返回来源快照用于 `citation` 事件。
 - **依赖基础设施层**：`EventStreamHub`（Redis Streams 实时推送与断线续传）、`Outbox`（同事务投递 `q.chat.compliance` 与 `q.memory.extract`）。
 
 ---
@@ -157,7 +157,7 @@ pub trait MemoryEntryStore: Send + Sync {
 | `stream:run:{run_id}` | Redis Stream | `MAXLEN ~ 2000`, `EX 600s` | 单次运行完整 SSE 事件缓冲，供 `Last-Event-ID` 断线续传精确补拉 |
 | `run:meta:{run_id}` | Redis String (JSON) | `EX 600s` | 缓存 `{"user_id":123,"thread_id":"..."}`，供断线续传 O(1) 归属校验（未命中回源 `conversation.run_attempts`） |
 | `run:active:{thread_id}` | Redis String (`run_id`) | `EX 180s`（运行期心跳续期） | 单会话轻量级运行互斥标志（仅防止同一会话并发发起两轮对话造成 `seq` 乱序，**绝不用于合规写锁**） |
-| `mem:hot:{user_id}` | Redis String (JSON) / 进程内 `FastMemoryRecallInjector` LRU | `EX 1800s` | 用户活跃长期记忆热缓存（Top 50 活跃条目），保障 `<30ms` 召回预算 |
+| `mem:hot:{user_id}` | Redis String (JSON) / 进程内热缓存 | `EX 1800s` | 用户活跃长期记忆热缓存（Top 50 活跃条目），保障 `<30ms` 召回预算 |
 
 ---
 
@@ -216,7 +216,7 @@ pub trait MemoryEntryStore: Send + Sync {
   - `domains/chat/llm_stream/{mod,parse,tests}.rs`：上游流式增量解析（分离 `reasoning_delta`、`text_delta` 与 `tool_calls`）。
   - `domains/chat/pg/`：`run_attempts`、`tool_calls`、`hitl_requests` 与 `memory.*` PostgreSQL 仓储实现。
   - `infra/rabbitmq_worker/{consumers,outbox_relay}.rs`：`q.chat.compliance` 异步合规审核与 `q.memory.extract` 长期记忆提炼消费者。
-- **`frontend/src/features/chat/` & `diagnostics/`**：
+- **`frontend/src/features/conversations/` & `diagnostics/`**：
   - 完整支持流式推理渲染、工具卡片、HITL 决策卡片、合规拦截卡片、引用溯源抽屉与 SSE 诊断面板。
 
 ### 5.2 运行编排主流程与状态机
@@ -233,7 +233,7 @@ pub trait MemoryEntryStore: Send + Sync {
   [3] 写 conversation.run_attempts (operation='start', status='running')
       + 写 user 消息至 conversation.messages (RETURNING id, seq)
                                       ▼
-  [4] 文字通道执行 FastMemoryRecallInjector (<30ms 预算，超时跳过不阻塞主链路)
+  [4] 文字通道执行长期记忆快速召回 (<30ms 预算，超时跳过不阻塞主链路)
       → 注入 <user_long_term_memory> 至 System Prompt（语音通道硬禁止）
                                       ▼
   [5] IntentRouter (router 角色，非流式，3s 超时降级 normal)
@@ -270,10 +270,10 @@ conversation.hitl_requests.status:
 ### 5.4 长期记忆异步抽取与 `<30ms` 召回预算控制
 1. **写入链路（完全离线异步）**：
    - `q.memory.extract` 消费者 `MemoryExtractWorker` 消费消息后，先写入 `memory.extraction_jobs(status='running')`。
-   - 调用用户配置的 `normal`/`router` 模型提炼结构化事实（含 `category` 与 `importance ∈ [0.0, 1.0]`），去重后写入 `memory.entries`，生成向量写入 Milvus 记忆集合并回填 `milvus_id`，同时热更新 `FastMemoryRecallInjector` 与 Redis `mem:hot:{user_id}`。
+   - 调用用户配置的 `normal`/`router` 模型提炼结构化事实（含 `category` 与 `importance ∈ [0.0, 1.0]`），去重后写入 `memory.entries`，生成向量写入 Milvus 记忆集合并回填 `milvus_id`，同时热更新进程内记忆缓存与 Redis `mem:hot:{user_id}`。
    - 更新 `memory.extraction_jobs(status='succeeded', extracted_count=N, finished_at=now())`；若无值得记住的新事实则 `extracted_count = 0` 直接 ACK。
 2. **召回链路（严格 `<30ms` 硬预算）**：
-   - 仅在 `ChatChannel::Text` 调用；优先读进程内 `FastMemoryRecallInjector` 热缓存（通常 `<1ms`），未命中则在剩余预算内查 Redis `mem:hot:{user_id}` 或 PG `memory.entries`（Top 50 活跃条目）。
+   - 仅在 `ChatChannel::Text` 调用；优先读进程内热缓存（通常 `<1ms`），未命中则在剩余预算内查 Redis `mem:hot:{user_id}` 或 PG `memory.entries`（Top 50 活跃条目）。
    - 若耗时达到 30ms 预算，立即截断回源并以降级空记忆继续推理（**永不阻塞首字延迟**），并记录 `memory_recall_budget_exceeded` 指标。
 
 ### 5.5 取消、超时、并发控制与零假回复红线
@@ -295,7 +295,7 @@ conversation.hitl_requests.status:
 | `RUN-UT-01` | `IntentRouter` 分流与降级 | 闲聊输入路由至 `chitchat`；挂载知识库且含检索词强制路由至 `normal`；`router` 模型超时/报错时自动降级 `normal` 且不中断对话 |
 | `RUN-UT-02` | `AgentLoop` 工具循环与步数上限 | 模拟 2 轮工具调用后输出最终答案，验证 `tool_calls` 状态流转与 `citation` 产出；模拟死循环工具触发 `MaxStepsExceeded(8)` |
 | `RUN-UT-03` | HITL 挂起与批准/拒绝恢复 | 命中 `requires_approval=true` 工具时返回 `Suspended` 且不执行工具；批准（含编辑参数）后执行工具并继续推理；拒绝后将理由反馈 LLM 完成收口 |
-| `RUN-UT-04` | `FastMemoryRecallInjector` `<30ms` 预算 | 50 条用户记忆下召回并格式化 `<user_long_term_memory>` 耗时 `<5ms`（`within_budget=true`）；模拟慢存储超 30ms 时不阻塞主链路 |
+| `RUN-UT-04` | 长期记忆 `<30ms` 召回预算 | 50 条用户记忆下召回并格式化 `<user_long_term_memory>` 耗时 `<5ms`；模拟慢存储超 30ms 时不阻塞主链路 |
 | `RUN-UT-05` | 语音通道隔离断言 | 验证 `ChatChannel::Voice` 下长期记忆注入与 RAG 工具注册均被硬跳过，合规审核默认跳过（0 DB 写） |
 
 ### 6.2 集成测试（PostgreSQL + Redis + RabbitMQ + Mock 上游 LLM）

@@ -1,6 +1,6 @@
 # 实时语音状态机、打断与双信号判停规范（SSOT）
 
-> **权威基线**：`frontend/src/features/conversations/voice/{voiceCallReducer,voiceTurnGate}.ts`、`crates/voice-media/src/{turn,turn_detector,asr_pipeline,vad_silero}.rs`、`crates/voice-media/src/rtc/uplink.rs`  
+> **权威基线**：`frontend/src/features/conversations/voice/{voiceCallReducer,voiceTurnGate}.ts`、`crates/voice-media/src/{turn.rs,turn_detector.rs,asr_pipeline/*,vad_silero.rs}`、`crates/voice-media/src/rtc/uplink.rs`  
 > **配套专题**：[全链路语音架构](./architecture.md) · [语音通信协议规范](./protocol.md)
 
 ---
@@ -117,10 +117,10 @@ stateDiagram-v2
 | :--- | :---: | :--- | :--- |
 | `threshold` | `0.45` | `vad_silero.rs` | Silero VAD v5 语音激活概率阈值（512 样本 = 32ms 窗，16kHz） |
 | `min_silence_duration` | `0.10 s` | `vad_silero.rs` | Silero 内部尾静音判定下限，加速静默切换 |
-| `ONSET_CONFIRM_MS` | `60 ms` | `asr_pipeline.rs` | 连续 3 帧（20ms×3）起音确认后才置位 `is_turn_active()`，过滤键盘敲击/瞬态杂音 |
-| `MIN_SPEECH_MS` | `120 ms` | `asr_pipeline.rs` | 低于 120ms 的语音片段不允许提交为正式语句 |
-| `SHORT_NOISE_DISCARD_MS` | `250 ms` | `asr_pipeline.rs` | 短于 `MIN_SPEECH_MS` 的脉冲噪声在静音满 250ms 后自动丢弃并复位 `in_speech = false`，触发 `VadState(speaking=false)` 让前端回落至 `listening_idle` |
-| `MAX_UTTERANCE_SAMPLES_16K` | `320,000` (20s) | `asr_pipeline.rs` | 单句 SenseVoiceSmall 离线精修最大缓冲时长 |
+| `ONSET_CONFIRM_MS` | `60 ms` | `asr_pipeline/mod.rs` | 连续 3 帧（20ms×3）起音确认后才置位 `is_turn_active()`，过滤键盘敲击/瞬态杂音 |
+| `MIN_SPEECH_MS` | `120 ms` | `asr_pipeline/mod.rs` | 低于 120ms 的语音片段不允许提交为正式语句 |
+| `SHORT_NOISE_DISCARD_MS` | `250 ms` | `asr_pipeline/mod.rs` | 短于 `MIN_SPEECH_MS` 的脉冲噪声在静音满 250ms 后自动丢弃并复位 `in_speech = false`，触发 `VadState(speaking=false)` 让前端回落至 `listening_idle` |
+| `MAX_UTTERANCE_SAMPLES_16K` | `320,000` (20s) | `asr_pipeline/mod.rs` | 单句 SenseVoiceSmall 离线精修最大缓冲时长 |
 | `DEFAULT_PREROLL_MS` | `280 ms` | `audio.rs` | 零堆分配环形预滚缓冲，保留起音前 280ms 音素防止吞首字 |
 
 ### 4.2 后台流式 Paraformer 角色边界
