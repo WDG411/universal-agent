@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use super::pg_count;
 use crate::crypto::unix_now_secs;
 use crate::http::{format_unix_iso, GatewayApp, HttpRequest, HttpResponse};
-use crate::http_aligned::{extract_query_param, require_admin};
+use crate::http_aligned::extract_query_param;
 use crate::json::{json_opt_string, json_string, parse_json, JsonValue};
 use crate::modules::console_pg;
 
@@ -76,7 +76,7 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        if let Err(resp) = require_admin(&principal) {
+        if let Err(resp) = self.require_permission(&principal, "console:apis:read").await {
             return resp;
         }
         let (overrides, updated_iso) = self.load_managed_api_states().await;
@@ -129,7 +129,7 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        if let Err(resp) = require_admin(&principal) {
+        if let Err(resp) = self.require_permission(&principal, "console:apis:write").await {
             return resp;
         }
         let json = match parse_json(&req.body) {
@@ -216,7 +216,7 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        if let Err(resp) = require_admin(&principal) {
+        if let Err(resp) = self.require_permission(&principal, "console:analytics:read").await {
             return resp;
         }
         let days = extract_query_param(&req.path, "days")
@@ -225,11 +225,19 @@ impl GatewayApp {
             .unwrap_or(7);
         let generated_at = format_unix_iso(unix_now_secs());
         let redis_connected = self.streams.ping().await.is_ok();
+        if let Some(ref pg) = self.pg {
+            super::flush_pending_api_requests(pg).await;
+        }
 
         let (
             total_users,
             active_users,
             active_sessions,
+            online_users_5m,
+            today_dau,
+            today_chat_runs,
+            today_api_requests,
+            avg_run_duration_ms,
             total_threads,
             total_runs,
             total_kbs,
@@ -255,37 +263,142 @@ impl GatewayApp {
             top_users_json,
             daily_series_json,
         ) = if let Some(ref pg) = self.pg {
-            let tu = pg_count(pg, "SELECT COUNT(*) AS cnt FROM identity.users").await;
-            let au = pg_count(pg, "SELECT COUNT(*) AS cnt FROM identity.users WHERE status = 'active'").await;
-            let asess = pg_count(
-                pg,
-                "SELECT COUNT(*) AS cnt FROM identity.sessions WHERE revoked_at IS NULL AND expires_at > NOW()",
-            ).await;
-            let tth = pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.threads").await;
-            let truns = pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.run_attempts").await;
-            let tkbs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.bases").await;
-            let tdocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents").await;
-            let rdocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents WHERE status = 'ready'").await;
-            let pdocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents WHERE status = 'processing'").await;
-            let udocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents WHERE status = 'uploaded'").await;
-            let fdocs = pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.documents WHERE status = 'failed'").await;
-            let email = pg_count(pg, "SELECT COUNT(*) AS cnt FROM system.mail_accounts WHERE enabled = true").await;
-            let pann = pg_count(pg, "SELECT COUNT(*) AS cnt FROM system.announcements WHERE published = true").await;
-            let pchunks = pg_count(pg, "SELECT COALESCE(SUM(parent_chunks), 0)::bigint AS cnt FROM knowledge.documents").await;
-            let cchunks = pg_count(pg, "SELECT COALESCE(SUM(child_chunks), 0)::bigint AS cnt FROM knowledge.documents").await;
-            let sbytes = pg_count(pg, "SELECT COALESCE(SUM(size_bytes), 0)::bigint AS cnt FROM knowledge.documents").await;
-            let tmodels = pg_count(pg, "SELECT COUNT(*) AS cnt FROM model_catalog.models").await;
-            let tplats = pg_count(pg, "SELECT COUNT(*) AS cnt FROM model_catalog.platforms").await;
-            let rcomp = pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.run_attempts WHERE status = 'completed'").await;
-            let rint = pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.run_attempts WHERE status = 'interrupted'").await;
-            let rcan = pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.run_attempts WHERE status = 'cancelled'").await;
-            let rerr = pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.run_attempts WHERE status = 'error'").await;
-            let rrun = pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.run_attempts WHERE status = 'running'").await;
+            let (
+                user_status_rows,
+                asess,
+                online5m,
+                dau,
+                t_chat_runs,
+                t_api_reqs,
+                avg_dur,
+                tth,
+                run_status_rows,
+                tkbs,
+                doc_status_rows,
+                email,
+                pann,
+                mk_rows,
+                pr_rows,
+                top_rows,
+                metrics_res,
+            ) = tokio::join!(
+                pg.query_params(
+                    "SELECT status, COUNT(*) AS cnt FROM identity.users GROUP BY status",
+                    &[],
+                ),
+                pg_count(
+                    pg,
+                    "SELECT COUNT(*) AS cnt FROM identity.sessions WHERE revoked_at IS NULL AND expires_at > NOW()",
+                ),
+                pg_count(
+                    pg,
+                    "SELECT COUNT(DISTINCT uid) AS cnt FROM ( \
+                        SELECT user_id AS uid FROM conversation.messages WHERE created_at >= NOW() - INTERVAL '5 minutes' \
+                        UNION \
+                        SELECT user_id AS uid FROM identity.sessions WHERE revoked_at IS NULL AND created_at >= NOW() - INTERVAL '5 minutes' \
+                     ) active_5m",
+                ),
+                pg_count(
+                    pg,
+                    "SELECT COUNT(DISTINCT uid) AS cnt FROM ( \
+                        SELECT user_id AS uid FROM conversation.messages WHERE created_at >= CURRENT_DATE \
+                        UNION \
+                        SELECT user_id AS uid FROM identity.sessions WHERE created_at >= CURRENT_DATE \
+                     ) active_today",
+                ),
+                pg_count(
+                    pg,
+                    "SELECT COUNT(*) AS cnt FROM conversation.run_attempts WHERE created_at >= CURRENT_DATE",
+                ),
+                pg_count(
+                    pg,
+                    "SELECT COALESCE(api_requests, 0)::bigint AS cnt FROM system.daily_metrics WHERE metric_date = CURRENT_DATE",
+                ),
+                pg_count(
+                    pg,
+                    "SELECT COALESCE(AVG(EXTRACT(EPOCH FROM (finished_at - created_at)) * 1000), 0)::bigint AS cnt \
+                     FROM conversation.run_attempts WHERE finished_at IS NOT NULL AND finished_at >= created_at",
+                ),
+                pg_count(pg, "SELECT COUNT(*) AS cnt FROM conversation.threads"),
+                pg.query_params(
+                    "SELECT status, COUNT(*) AS cnt FROM conversation.run_attempts GROUP BY status",
+                    &[],
+                ),
+                pg_count(pg, "SELECT COUNT(*) AS cnt FROM knowledge.bases"),
+                pg.query_params(
+                    "SELECT status, COUNT(*) AS cnt, \
+                     COALESCE(SUM(parent_chunks), 0)::bigint AS pchunks, \
+                     COALESCE(SUM(child_chunks), 0)::bigint AS cchunks, \
+                     COALESCE(SUM(size_bytes), 0)::bigint AS sbytes \
+                     FROM knowledge.documents GROUP BY status",
+                    &[],
+                ),
+                pg_count(pg, "SELECT COUNT(*) AS cnt FROM system.mail_accounts WHERE enabled = true"),
+                pg_count(pg, "SELECT COUNT(*) AS cnt FROM system.announcements WHERE published = true"),
+                pg.query_params(
+                    "SELECT kind AS key, COUNT(*) AS cnt FROM model_catalog.models GROUP BY kind ORDER BY cnt DESC",
+                    &[],
+                ),
+                pg.query_params(
+                    "SELECT provider AS key, COUNT(*) AS cnt FROM model_catalog.platforms GROUP BY provider ORDER BY cnt DESC",
+                    &[],
+                ),
+                pg.query_params(
+                    "SELECT u.id AS user_id, u.username, \
+                     (SELECT COUNT(*) FROM conversation.run_attempts r WHERE r.user_id = u.id) AS run_count, \
+                     (SELECT COUNT(*) FROM conversation.threads t WHERE t.user_id = u.id) AS thread_count, \
+                     (SELECT COUNT(*) FROM knowledge.bases kb WHERE kb.user_id = u.id) AS kb_count \
+                     FROM identity.users u ORDER BY run_count DESC, thread_count DESC LIMIT 10",
+                    &[],
+                ),
+                console_pg::list_daily_metrics(pg, days),
+            );
+            if dau > 0 {
+                super::inc_daily_metric(pg, "active_users", dau).await;
+            }
 
-            let mk_rows = pg
-                .query_params("SELECT kind AS key, COUNT(*) AS cnt FROM model_catalog.models GROUP BY kind ORDER BY cnt DESC", &[])
-                .await
-                .unwrap_or_default();
+            let (mut tu, mut au) = (0i64, 0i64);
+            for row in user_status_rows.unwrap_or_default() {
+                let cnt = row.get_i64("cnt").unwrap_or(0);
+                tu += cnt;
+                if row.get_str("status") == "active" {
+                    au += cnt;
+                }
+            }
+
+            let (mut truns, mut rcomp, mut rint, mut rcan, mut rerr, mut rrun) = (0i64, 0i64, 0i64, 0i64, 0i64, 0i64);
+            for row in run_status_rows.unwrap_or_default() {
+                let cnt = row.get_i64("cnt").unwrap_or(0);
+                truns += cnt;
+                match row.get_str("status").as_str() {
+                    "completed" => rcomp += cnt,
+                    "interrupted" => rint += cnt,
+                    "cancelled" => rcan += cnt,
+                    "error" => rerr += cnt,
+                    "running" => rrun += cnt,
+                    _ => {}
+                }
+            }
+
+            let (mut tdocs, mut rdocs, mut pdocs, mut udocs, mut fdocs) = (0i64, 0i64, 0i64, 0i64, 0i64);
+            let (mut pchunks, mut cchunks, mut sbytes) = (0i64, 0i64, 0i64);
+            for row in doc_status_rows.unwrap_or_default() {
+                let cnt = row.get_i64("cnt").unwrap_or(0);
+                tdocs += cnt;
+                pchunks += row.get_i64("pchunks").unwrap_or(0);
+                cchunks += row.get_i64("cchunks").unwrap_or(0);
+                sbytes += row.get_i64("sbytes").unwrap_or(0);
+                match row.get_str("status").as_str() {
+                    "ready" => rdocs += cnt,
+                    "processing" => pdocs += cnt,
+                    "uploaded" => udocs += cnt,
+                    "failed" => fdocs += cnt,
+                    _ => {}
+                }
+            }
+
+            let mk_rows = mk_rows.unwrap_or_default();
+            let tmodels: i64 = mk_rows.iter().map(|r| r.get_i64("cnt").unwrap_or(0)).sum();
             let mk_json: Vec<String> = mk_rows
                 .iter()
                 .map(|r| {
@@ -297,10 +410,8 @@ impl GatewayApp {
                 })
                 .collect();
 
-            let pr_rows = pg
-                .query_params("SELECT provider AS key, COUNT(*) AS cnt FROM model_catalog.platforms GROUP BY provider ORDER BY cnt DESC", &[])
-                .await
-                .unwrap_or_default();
+            let pr_rows = pr_rows.unwrap_or_default();
+            let tplats: i64 = pr_rows.iter().map(|r| r.get_i64("cnt").unwrap_or(0)).sum();
             let pr_json: Vec<String> = pr_rows
                 .iter()
                 .map(|r| {
@@ -312,17 +423,7 @@ impl GatewayApp {
                 })
                 .collect();
 
-            let top_rows = pg
-                .query_params(
-                    "SELECT u.id AS user_id, u.username, \
-                     (SELECT COUNT(*) FROM conversation.run_attempts r WHERE r.user_id = u.id) AS run_count, \
-                     (SELECT COUNT(*) FROM conversation.threads t WHERE t.user_id = u.id) AS thread_count, \
-                     (SELECT COUNT(*) FROM knowledge.bases kb WHERE kb.user_id = u.id) AS kb_count \
-                     FROM identity.users u ORDER BY run_count DESC, thread_count DESC LIMIT 10",
-                    &[],
-                )
-                .await
-                .unwrap_or_default();
+            let top_rows = top_rows.unwrap_or_default();
             let top_json: Vec<String> = top_rows
                 .iter()
                 .map(|r| {
@@ -337,7 +438,7 @@ impl GatewayApp {
                 })
                 .collect();
 
-            let mut metrics = console_pg::list_daily_metrics(pg, days).await.unwrap_or_default();
+            let mut metrics = metrics_res.unwrap_or_default();
             metrics.reverse();
             let daily_json: Vec<String> = metrics
                 .iter()
@@ -359,7 +460,8 @@ impl GatewayApp {
                 .collect();
 
             (
-                tu, au, asess, tth, truns, tkbs, tdocs, rdocs, pdocs, udocs, fdocs, email, pann,
+                tu, au, asess, online5m, dau, t_chat_runs, t_api_reqs, avg_dur,
+                tth, truns, tkbs, tdocs, rdocs, pdocs, udocs, fdocs, email, pann,
                 pchunks, cchunks, sbytes, tmodels, tplats, rcomp, rint, rcan, rerr, rrun,
                 mk_json.join(","),
                 pr_json.join(","),
@@ -371,7 +473,8 @@ impl GatewayApp {
             let tu = users.len() as i64;
             let au = users.iter().filter(|u| u.is_active).count() as i64;
             (
-                tu, au, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                tu, au, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 String::new(),
                 String::new(),
                 String::new(),
@@ -382,11 +485,13 @@ impl GatewayApp {
         HttpResponse::json(
             200,
             format!(
-                r#"{{"days":{},"generated_at":{},"realtime":{{"online_users_5m":{},"today_dau":{},"today_chat_runs":0,"today_api_requests":0,"active_sessions":{},"redis_connected":{}}},"totals":{{"total_users":{},"active_users":{},"total_threads":{},"total_runs":{},"total_knowledge_bases":{},"total_documents":{},"ready_documents":{},"enabled_mail_accounts":{},"published_announcements":{},"total_parent_chunks":{},"total_child_chunks":{},"total_storage_bytes":{},"total_models":{},"total_platforms":{},"avg_run_duration_ms":0}},"run_status_breakdown":{{"completed":{},"interrupted":{},"cancelled":{},"error":{},"running":{}}},"document_status_breakdown":{{"ready":{},"processing":{},"uploaded":{},"failed":{}}},"model_kind_distribution":[{}],"provider_distribution":[{}],"top_active_users":[{}],"daily_series":[{}]}}"#,
+                r#"{{"days":{},"generated_at":{},"realtime":{{"online_users_5m":{},"today_dau":{},"today_chat_runs":{},"today_api_requests":{},"active_sessions":{},"redis_connected":{}}},"totals":{{"total_users":{},"active_users":{},"total_threads":{},"total_runs":{},"total_knowledge_bases":{},"total_documents":{},"ready_documents":{},"enabled_mail_accounts":{},"published_announcements":{},"total_parent_chunks":{},"total_child_chunks":{},"total_storage_bytes":{},"total_models":{},"total_platforms":{},"avg_run_duration_ms":{}}},"run_status_breakdown":{{"completed":{},"interrupted":{},"cancelled":{},"error":{},"running":{}}},"document_status_breakdown":{{"ready":{},"processing":{},"uploaded":{},"failed":{}}},"model_kind_distribution":[{}],"provider_distribution":[{}],"top_active_users":[{}],"daily_series":[{}]}}"#,
                 days,
                 json_string(&generated_at),
-                active_sessions.min(active_users),
-                active_users.min(total_users),
+                online_users_5m,
+                today_dau,
+                today_chat_runs,
+                today_api_requests,
                 active_sessions,
                 redis_connected,
                 total_users,
@@ -403,6 +508,7 @@ impl GatewayApp {
                 total_storage_bytes,
                 total_models,
                 total_platforms,
+                avg_run_duration_ms,
                 runs_completed,
                 runs_interrupted,
                 runs_cancelled,

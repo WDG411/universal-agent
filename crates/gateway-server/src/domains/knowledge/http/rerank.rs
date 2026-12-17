@@ -10,7 +10,7 @@ use crate::infra::ssrf::validate_outbound_url;
 use crate::json::{json_string, parse_json};
 use crate::llm::UpstreamChatTarget;
 use crate::modules::knowledge_pg;
-use crate::pg::{pg_decode_bytea, PgClient};
+use crate::pg::{escape_pg_like, pg_decode_bytea, PgClient};
 
 const RRF_K: f64 = 60.0;
 
@@ -196,26 +196,12 @@ pub(crate) async fn search_pg_lexical_candidates(
 ) -> Vec<RetrievalCandidate> {
     let terms = extract_query_terms(query);
     let like_patterns: Vec<String> = if terms.is_empty() {
-        vec![format!(
-            "%{}%",
-            query
-                .trim()
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        )]
+        vec![format!("%{}%", escape_pg_like(query.trim()))]
     } else {
         terms
             .iter()
             .take(8)
-            .map(|t| {
-                format!(
-                    "%{}%",
-                    t.replace('\\', "\\\\")
-                        .replace('%', "\\%")
-                        .replace('_', "\\_")
-                )
-            })
+            .map(|t| format!("%{}%", escape_pg_like(t)))
             .collect()
     };
     let fetch_limit = (limit.max(5) * 4).min(80) as i64;

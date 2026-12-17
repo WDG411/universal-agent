@@ -8,7 +8,7 @@ use crate::http::{format_unix_iso, GatewayApp};
 use crate::http_knowledge::RetrievalCandidate;
 use crate::modules::conversations_pg::{NewHitlRequestInput, PgHitlRequestRecord, PgRunTrackingStore};
 use crate::modules::llm_stream::{AccumulatedToolCall, StreamChatMessage};
-use crate::pg::PgClient;
+use crate::pg::{escape_pg_like, PgClient};
 
 pub(crate) use super::rag_router::{
     format_rag_tool_output, format_sources_json, parse_router_decision, retrieve_rag_candidates,
@@ -249,19 +249,40 @@ pub(crate) async fn execute_chat_tool(
                     sources: Vec::new(),
                 };
             };
-            let pattern = format!("%{}%", query.replace('%', "\\%"));
-            let rows = pg
-                .query_params(
+            let query_res = if query.is_empty() {
+                pg.query_params(
                     "SELECT category, content \
                      FROM memory.entries \
                      WHERE user_id = $1 AND status = 'active' \
-                       AND ($2 = '' OR content ILIKE $3 OR category ILIKE $3) \
                      ORDER BY importance DESC, updated_at DESC \
                      LIMIT 8",
-                    &[&uid, &query, &pattern],
+                    &[&uid],
                 )
                 .await
-                .unwrap_or_default();
+            } else {
+                let pattern = format!("%{}%", escape_pg_like(query));
+                pg.query_params(
+                    "SELECT category, content \
+                     FROM memory.entries \
+                     WHERE user_id = $1 AND status = 'active' \
+                       AND (content ILIKE $2 OR category ILIKE $2) \
+                     ORDER BY importance DESC, updated_at DESC \
+                     LIMIT 8",
+                    &[&uid, &pattern],
+                )
+                .await
+            };
+            let rows = match query_res {
+                Ok(rows) => rows,
+                Err(err) => {
+                    eprintln!("[memory_recall] pg query failed for user {uid}: {err}");
+                    return ToolExecutionOutput {
+                        output: "记忆库查询失败，请稍后重试。".to_string(),
+                        is_error: true,
+                        sources: Vec::new(),
+                    };
+                }
+            };
             if rows.is_empty() {
                 ToolExecutionOutput {
                     output: "未找到匹配的长期记忆。".to_string(),

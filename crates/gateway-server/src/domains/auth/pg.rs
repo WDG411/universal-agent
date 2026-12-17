@@ -6,7 +6,7 @@
 use std::net::IpAddr;
 
 use crate::auth::Role;
-use crate::crypto::{hex_encode, sha256, sha256_hex, CipherEngine};
+use crate::crypto::{sha256, sha256_hex, CipherEngine};
 use crate::pg::{PgClient, PgConnConfig};
 
 /// Maximum length of stored `identity.sessions.user_agent` (per 01-auth.md).
@@ -369,12 +369,6 @@ pub fn token_hash_to_bytes(token_hash: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Convert a refresh-token hash string into a PostgreSQL hex `bytea` literal.
-pub fn token_hash_to_bytea_sql(token_hash: &str) -> Result<String, String> {
-    let bytes = token_hash_to_bytes(token_hash)?;
-    Ok(format!("'\\x{}'::bytea", hex_encode(&bytes)))
-}
-
 fn sanitize_user_agent(user_agent: Option<&str>) -> Option<String> {
     user_agent
         .map(|s| s.trim())
@@ -422,24 +416,6 @@ fn validate_rotation_inputs(
         return Err("INVALID_INPUT: ttl_secs must be greater than 0".to_string());
     }
     Ok(())
-}
-
-/// Retained for legacy callers outside this module (`http_auth.rs`) until migrated to `query_params`.
-pub fn build_lookup_refresh_token_sql(old_token_hash: &str) -> Result<String, String> {
-    let hash_bytea = token_hash_to_bytea_sql(old_token_hash)?;
-    Ok(format!(
-        "SELECT rt.session_id::text AS session_id, \
-                s.user_id::text AS user_id, \
-                (rt.used_at IS NOT NULL) AS is_used, \
-                (s.revoked_at IS NOT NULL) AS is_revoked, \
-                (now() >= s.expires_at) AS is_expired, \
-                EXTRACT(EPOCH FROM s.expires_at)::bigint AS expires_epoch \
-         FROM identity.refresh_tokens rt \
-         JOIN identity.sessions s ON s.id = rt.session_id \
-         WHERE rt.token_hash = {} \
-         LIMIT 1",
-        hash_bytea
-    ))
 }
 
 /// Evaluate whether a refresh token row may rotate or must trigger family revocation.
@@ -500,17 +476,18 @@ mod tests {
     }
 
     #[test]
-    fn hashes_refresh_token_and_formats_bytea() {
+    fn hashes_refresh_token_and_decodes_bytes() {
         let hex = hash_refresh_token("rt_secret_sample_token");
         assert_eq!(hex.len(), 64);
-        let bytea = token_hash_to_bytea_sql(&hex).unwrap();
-        assert_eq!(bytea, format!("'\\x{}'::bytea", hex));
+        let bytes = token_hash_to_bytes(&hex).unwrap();
+        assert_eq!(bytes.len(), 32);
 
-        // Non-hex input is deterministically hashed into a 32-byte bytea literal.
-        let fallback = token_hash_to_bytea_sql("raw-opaque-token").unwrap();
-        assert!(fallback.starts_with("'\\x"));
-        assert!(fallback.ends_with("'::bytea"));
-        assert!(token_hash_to_bytea_sql("   ").is_err());
+        // Non-hex input is deterministically hashed into a 32-byte digest.
+        let fallback1 = token_hash_to_bytes("raw-opaque-token").unwrap();
+        let fallback2 = token_hash_to_bytes("raw-opaque-token").unwrap();
+        assert_eq!(fallback1.len(), 32);
+        assert_eq!(fallback1, fallback2);
+        assert!(token_hash_to_bytes("   ").is_err());
     }
 
     #[test]

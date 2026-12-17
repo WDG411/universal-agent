@@ -5,7 +5,6 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::crypto::{CipherEngine, StdCipherEngine};
-use crate::http_wire::send_smtp_verification_email;
 use crate::infra::pg_outbox::PgOutboxStore;
 use crate::llm::UpstreamChatTarget;
 use crate::modules::console_pg;
@@ -124,19 +123,28 @@ pub(super) async fn handle_chat_compliance(deps: WorkerDeps, body: Vec<u8>) -> R
                 )
                 .await?;
             if let Some(pool) = deps.redis_pool.as_ref() {
-                let stream_key = format!("stream:chat:{}", payload.conversation_id);
+                let notice = format!("该消息未通过合规审核（{reason}），内容已屏蔽。");
                 let json_payload = serde_json::json!({
-                    "user_id": payload.user_id, "conversation_id": payload.conversation_id,
-                    "message_id": payload.message_id, "channel": payload.channel, "reason": reason,
+                    "thread_id": payload.conversation_id,
+                    "conversation_id": payload.conversation_id,
+                    "run_id": format!("run_compliance_{}", payload.message_id),
+                    "user_id": payload.user_id,
+                    "message_id": payload.message_id,
+                    "blocked_message_id": payload.message_id,
+                    "violated_rules": [reason],
+                    "reason": reason,
+                    "notice": notice,
+                    "channel": payload.channel,
                 })
                 .to_string();
-                let _ = pool
-                    .xadd_raw(
-                        &stream_key,
-                        &[("event", "compliance_violation"), ("data", &json_payload)],
-                        Some(1000),
-                    )
-                    .await;
+                let fields = [("event", "compliance_violation"), ("data", json_payload.as_str())];
+                let thread_stream = format!("stream:chat:{}", payload.conversation_id);
+                let _ = pool.xadd_raw(&thread_stream, &fields, Some(1000)).await;
+                let uid_trimmed = payload.user_id.trim();
+                if !uid_trimmed.is_empty() {
+                    let user_stream = format!("stream:chat:user:{uid_trimmed}");
+                    let _ = pool.xadd_raw(&user_stream, &fields, Some(1000)).await;
+                }
             }
             Ok(())
         },
@@ -234,7 +242,20 @@ pub(super) async fn handle_mail_send(deps: WorkerDeps, body: Vec<u8>) -> Result<
         QUEUE_MAIL_SEND,
         &payload.event_key,
         CONSUMER_LEASE_SECS,
-        || async { send_smtp_verification_email(&deps.config, &payload.email, &payload.code).await },
+        || async {
+            let cipher = StdCipherEngine::new(
+                deps.config.active_key_version,
+                deps.config.app_secret_key.as_bytes(),
+            );
+            crate::domains::console::http::send_verification_email_via_pool(
+                Some(&deps.pg),
+                &cipher,
+                &deps.config,
+                &payload.email,
+                &payload.code,
+            )
+            .await
+        },
     )
     .await
 }

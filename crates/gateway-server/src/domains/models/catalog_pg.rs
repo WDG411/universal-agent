@@ -155,26 +155,26 @@ impl ModelCatalogStore for PgModelCatalogStore {
 
     async fn delete_platform(&self, user_id: &str, platform_id: &str) -> Result<(), String> {
         let uid = parse_pg_user_id(user_id)?;
-        self.pg
-            .execute_params(
-                "DELETE FROM model_catalog.role_bindings WHERE user_id = $1 AND model_id IN (\
-                    SELECT id FROM model_catalog.models WHERE user_id = $1 AND platform_id::text = $2\
-                )",
-                &[&uid, &platform_id],
-            )
-            .await?;
-        self.pg
-            .execute_params(
-                "DELETE FROM model_catalog.models WHERE user_id = $1 AND platform_id::text = $2",
-                &[&uid, &platform_id],
-            )
-            .await?;
-        self.pg
-            .execute_params(
-                "DELETE FROM model_catalog.platforms WHERE user_id = $1 AND id::text = $2",
-                &[&uid, &platform_id],
-            )
-            .await?;
+        let mut conn = self.pg.acquire().await?;
+        let tx = conn.begin().await?;
+        tx.execute_params(
+            "DELETE FROM model_catalog.role_bindings WHERE user_id = $1 AND model_id IN (\
+                SELECT id FROM model_catalog.models WHERE user_id = $1 AND platform_id::text = $2\
+            )",
+            &[&uid, &platform_id],
+        )
+        .await?;
+        tx.execute_params(
+            "DELETE FROM model_catalog.models WHERE user_id = $1 AND platform_id::text = $2",
+            &[&uid, &platform_id],
+        )
+        .await?;
+        tx.execute_params(
+            "DELETE FROM model_catalog.platforms WHERE user_id = $1 AND id::text = $2",
+            &[&uid, &platform_id],
+        )
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -294,18 +294,19 @@ impl ModelCatalogStore for PgModelCatalogStore {
 
     async fn delete_model(&self, user_id: &str, model_id: &str) -> Result<(), String> {
         let uid = parse_pg_user_id(user_id)?;
-        self.pg
-            .execute_params(
-                "DELETE FROM model_catalog.role_bindings WHERE user_id = $1 AND model_id = $2",
-                &[&uid, &model_id],
-            )
-            .await?;
-        self.pg
-            .execute_params(
-                "DELETE FROM model_catalog.models WHERE user_id = $1 AND id = $2",
-                &[&uid, &model_id],
-            )
-            .await?;
+        let mut conn = self.pg.acquire().await?;
+        let tx = conn.begin().await?;
+        tx.execute_params(
+            "DELETE FROM model_catalog.role_bindings WHERE user_id = $1 AND model_id = $2",
+            &[&uid, &model_id],
+        )
+        .await?;
+        tx.execute_params(
+            "DELETE FROM model_catalog.models WHERE user_id = $1 AND id = $2",
+            &[&uid, &model_id],
+        )
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 

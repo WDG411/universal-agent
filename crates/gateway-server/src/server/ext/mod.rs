@@ -7,7 +7,6 @@ mod announcements_settings;
 mod knowledge_voice;
 mod profile_models;
 
-use crate::auth::{AuthPrincipal, AuthService, Role};
 use crate::http::{format_unix_iso, HttpResponse};
 use crate::json::{json_opt_string, json_string};
 use crate::modules::{console_pg, knowledge_pg};
@@ -17,13 +16,6 @@ pub(super) fn parse_pg_uid(user_id: &str) -> Result<i64, HttpResponse> {
         .trim()
         .parse::<i64>()
         .map_err(|_| HttpResponse::error(400, "INVALID_USER_ID", "invalid numeric user id"))
-}
-
-pub(super) fn require_admin(principal: &AuthPrincipal) -> Result<(), HttpResponse> {
-    if AuthService::require_role(principal, Role::Admin).is_err() {
-        return Err(HttpResponse::error(403, "FORBIDDEN", "admin role required"));
-    }
-    Ok(())
 }
 
 pub(super) fn doc_dto_json(doc: &knowledge_pg::KnowledgeDocumentRecord) -> String {

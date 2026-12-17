@@ -403,4 +403,51 @@ impl GatewayApp {
             }
         }
     }
+
+    pub(super) async fn start_tracked_run_attempt(
+        &self,
+        conv_id: &str,
+        user_id: &str,
+    ) -> Option<String> {
+        let (Some(pg), Ok(uid)) = (self.pg.as_ref(), user_id.trim().parse::<i64>()) else {
+            return None;
+        };
+        crate::domains::console::http::inc_daily_metric(pg, "chat_runs", 1).await;
+        crate::modules::conversations_pg::PgRunTrackingStore::new(pg.clone())
+            .create_run_attempt(
+                conv_id,
+                uid,
+                crate::modules::conversations_pg::RunOperation::Start,
+                Some("v2"),
+            )
+            .await
+            .ok()
+            .map(|r| r.id)
+    }
+
+    pub(super) async fn finish_tracked_run_attempt(
+        &self,
+        tracked_run_id: Option<&str>,
+        status: crate::modules::conversations_pg::RunTerminalStatus,
+        err_code: Option<&str>,
+        err_msg: Option<&str>,
+    ) {
+        let Some(pg) = self.pg.as_ref() else {
+            return;
+        };
+        if let Some(rid) = tracked_run_id {
+            let _ = crate::modules::conversations_pg::PgRunTrackingStore::new(pg.clone())
+                .finish_run_attempt(rid, status, err_code, err_msg)
+                .await;
+        }
+        match status {
+            crate::modules::conversations_pg::RunTerminalStatus::Completed => {
+                crate::domains::console::http::inc_daily_metric(pg, "chat_runs_completed", 1).await;
+            }
+            crate::modules::conversations_pg::RunTerminalStatus::Error => {
+                crate::domains::console::http::inc_daily_metric(pg, "chat_runs_failed", 1).await;
+            }
+            _ => {}
+        }
+    }
 }

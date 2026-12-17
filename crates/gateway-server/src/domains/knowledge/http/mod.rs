@@ -1,9 +1,11 @@
 //! Knowledge base CRUD, document management, and submodule exports for `http_knowledge`.
 
+mod query_filter;
 mod rerank;
 mod retrieve;
 mod upload;
 
+pub(crate) use query_filter::{filter_enabled_dense_candidates, maybe_expand_retrieval_query};
 pub(crate) use rerank::{
     extract_kb_retrieval_options, fuse_candidates_rrf, maybe_rerank_candidates,
     search_pg_lexical_candidates, RetrievalCandidate,

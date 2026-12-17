@@ -55,11 +55,11 @@ export function useKnowledgeIngestionEvents(enabled = true) {
 
   const handleFrame = useCallback(
     ({ event }: SseFrame, { signal, resetBackoff }: ReconnectingSseFrameContext) => {
-      if (event === KNOWLEDGE_INGESTION_EVENTS.ready) {
+      if (event === KNOWLEDGE_INGESTION_EVENTS.ready || event === 'ready') {
         resetBackoff();
         return;
       }
-      if (event === KNOWLEDGE_INGESTION_EVENTS.changed) {
+      if (event === KNOWLEDGE_INGESTION_EVENTS.changed || event === 'document_status') {
         resetBackoff();
         const query = { queryKey: knowledgeQueryKeys.list };
         void queryClient.cancelQueries(query).then(() => {

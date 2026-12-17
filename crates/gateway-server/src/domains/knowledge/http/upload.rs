@@ -383,6 +383,7 @@ impl GatewayApp {
         .await;
         self.enqueue_knowledge_ingest_outbox(uid, &doc, &embedding_model)
             .await;
+        crate::domains::console::http::inc_daily_metric(pg, "documents_uploaded", 1).await;
         HttpResponse::json(201, aligned_doc_dto_json(&doc))
     }
 

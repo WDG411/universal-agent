@@ -1,14 +1,15 @@
 //! Enriched hybrid RAG retrieval (`file_name` + `section_path`), `KnowledgeSource[]` JSON
 //! formatting, and LLM intent-router response parsing for chat turns.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
 use crate::http::GatewayApp;
 use crate::http_knowledge::{
-    extract_kb_retrieval_options, fuse_candidates_rrf, maybe_rerank_candidates,
-    search_pg_lexical_candidates, RetrievalCandidate,
+    extract_kb_retrieval_options, filter_enabled_dense_candidates, fuse_candidates_rrf,
+    maybe_expand_retrieval_query, maybe_rerank_candidates, search_pg_lexical_candidates,
+    RetrievalCandidate,
 };
 use crate::modules::knowledge_pg;
 use crate::pg::PgClient;
@@ -90,6 +91,14 @@ pub(crate) async fn retrieve_rag_candidates(
     let top_k_clamped = top_k.clamp(1, 8);
     let bases = knowledge_pg::list_bases(pg, uid).await.unwrap_or_default();
     let opts = extract_kb_retrieval_options(&bases, kb_ids);
+    let effective_query = maybe_expand_retrieval_query(
+        pg,
+        uid,
+        &app.config.app_secret_key,
+        app.config.active_key_version,
+        query,
+    )
+    .await;
     let recall_limit = if opts.rerank_enabled {
         (top_k_clamped * 3).clamp(top_k_clamped, 24)
     } else {
@@ -98,8 +107,13 @@ pub(crate) async fn retrieve_rag_candidates(
 
     let mut dense_candidates = Vec::new();
     if let Some(ref milvus) = app.milvus_v2 {
-        match GatewayApp::embed_texts_real(Some(pg), uid, &opts.embedding_model, &[query.to_string()])
-            .await
+        match GatewayApp::embed_texts_real(
+            Some(pg),
+            uid,
+            &opts.embedding_model,
+            &[effective_query.clone()],
+        )
+        .await
         {
             Ok((vecs, _dim)) => {
                 if let Some(query_vec) = vecs.into_iter().next().filter(|v| !v.is_empty()) {
@@ -109,7 +123,7 @@ pub(crate) async fn retrieve_rag_candidates(
                             uid,
                             kb_ids,
                             &query_vec,
-                            recall_limit,
+                            recall_limit.saturating_mul(2).max(recall_limit),
                         )
                         .await
                     {
@@ -132,9 +146,11 @@ pub(crate) async fn retrieve_rag_candidates(
             }
         }
     }
+    dense_candidates = filter_enabled_dense_candidates(pg, uid, dense_candidates).await;
+    dense_candidates.truncate(recall_limit);
 
     let lexical_candidates = if opts.hybrid_bm25 || dense_candidates.is_empty() {
-        search_pg_lexical_candidates(pg, uid, kb_ids, query, recall_limit).await
+        search_pg_lexical_candidates(pg, uid, kb_ids, &effective_query, recall_limit).await
     } else {
         Vec::new()
     };
@@ -145,50 +161,90 @@ pub(crate) async fn retrieve_rag_candidates(
     final_hits
 }
 
-/// Fills missing `file_name` and `section_path` on dense Milvus candidates from PostgreSQL.
+/// Fills missing `file_name` and `section_path` on dense Milvus candidates from PostgreSQL
+/// using at most two batched lookups instead of per-hit N+1 queries.
 async fn enrich_rag_candidate_metadata(
     pg: &PgClient,
     uid: i64,
     hits: &mut [RetrievalCandidate],
 ) {
-    let mut doc_names: HashMap<String, String> = HashMap::new();
-    let mut parent_meta: HashMap<String, (String, Vec<String>)> = HashMap::new();
-
+    let mut parent_id_set: HashSet<String> = HashSet::new();
+    let mut doc_id_set: HashSet<String> = HashSet::new();
     for hit in hits.iter() {
         if !hit.file_name.is_empty() && !hit.section_path.is_empty() {
             continue;
         }
-        if !hit.parent_id.is_empty() && !parent_meta.contains_key(&hit.parent_id) {
-            if let Ok(rows) = pg
-                .query_params(
-                    "SELECT d.file_name, p.section_path \
-                     FROM knowledge.parent_chunks p \
-                     JOIN knowledge.documents d ON d.id = p.doc_id \
-                     WHERE p.id::text = $1 AND d.user_id = $2 \
-                     LIMIT 1",
-                    &[&hit.parent_id, &uid],
-                )
-                .await
-            {
-                if let Some(row) = rows.first() {
-                    let fname = row.get_str("file_name");
-                    let sec = parse_pg_text_array(&row.get_str("section_path"));
-                    parent_meta.insert(hit.parent_id.clone(), (fname, sec));
-                }
+        if !hit.parent_id.is_empty() {
+            parent_id_set.insert(hit.parent_id.clone());
+        }
+        if !hit.doc_id.is_empty() {
+            doc_id_set.insert(hit.doc_id.clone());
+        }
+    }
+    if parent_id_set.is_empty() && doc_id_set.is_empty() {
+        return;
+    }
+
+    let parent_ids: Vec<String> = parent_id_set.into_iter().collect();
+    let doc_ids: Vec<String> = doc_id_set.into_iter().collect();
+
+    let parent_fut = async {
+        if parent_ids.is_empty() {
+            return Vec::new();
+        }
+        match pg
+            .query_params(
+                "SELECT p.id::text AS id, d.file_name, p.section_path::text AS section_path \
+                 FROM knowledge.parent_chunks p \
+                 JOIN knowledge.documents d ON d.id = p.doc_id \
+                 WHERE p.id::text = ANY($1) AND d.user_id = $2",
+                &[&parent_ids, &uid],
+            )
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                eprintln!("[chat-rag] parent metadata batch lookup failed: {err}");
+                Vec::new()
             }
         }
-        if !hit.doc_id.is_empty() && !doc_names.contains_key(&hit.doc_id) {
-            if let Ok(rows) = pg
-                .query_params(
-                    "SELECT file_name FROM knowledge.documents WHERE id::text = $1 AND user_id = $2 LIMIT 1",
-                    &[&hit.doc_id, &uid],
-                )
-                .await
-            {
-                if let Some(row) = rows.first() {
-                    doc_names.insert(hit.doc_id.clone(), row.get_str("file_name"));
-                }
+    };
+    let doc_fut = async {
+        if doc_ids.is_empty() {
+            return Vec::new();
+        }
+        match pg
+            .query_params(
+                "SELECT id::text AS id, file_name \
+                 FROM knowledge.documents \
+                 WHERE id::text = ANY($1) AND user_id = $2",
+                &[&doc_ids, &uid],
+            )
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                eprintln!("[chat-rag] document name batch lookup failed: {err}");
+                Vec::new()
             }
+        }
+    };
+    let (parent_rows, doc_rows) = tokio::join!(parent_fut, doc_fut);
+
+    let mut parent_meta: HashMap<String, (String, Vec<String>)> = HashMap::new();
+    for row in &parent_rows {
+        let id = row.get_str("id");
+        if !id.is_empty() {
+            let fname = row.get_str("file_name");
+            let sec = parse_pg_text_array(&row.get_str("section_path"));
+            parent_meta.insert(id, (fname, sec));
+        }
+    }
+    let mut doc_names: HashMap<String, String> = HashMap::new();
+    for row in &doc_rows {
+        let id = row.get_str("id");
+        if !id.is_empty() {
+            doc_names.insert(id, row.get_str("file_name"));
         }
     }
 

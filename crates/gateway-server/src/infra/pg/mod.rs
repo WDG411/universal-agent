@@ -7,7 +7,8 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use deadpool_postgres::{
-    Config as DeadpoolPgConfig, ManagerConfig, Pool, PoolConfig, RecyclingMethod, Runtime, Timeouts,
+    Config as DeadpoolPgConfig, ManagerConfig, Object as DeadpoolPgObject, Pool, PoolConfig,
+    RecyclingMethod, Runtime, Timeouts, Transaction as DeadpoolPgTransaction,
 };
 use tokio_postgres::types::{FromSql, ToSql, Type};
 use tokio_postgres::{NoTls, Row as PostgresRow};
@@ -20,6 +21,22 @@ pub fn parse_pg_user_id(user_id: &str) -> Result<i64, String> {
         .trim()
         .parse::<i64>()
         .map_err(|_| format!("invalid bigint user_id: {}", user_id))
+}
+
+/// Escape special characters (`\`, `%`, `_`) for PostgreSQL `LIKE`/`ILIKE` patterns
+/// using the default backslash escape character.
+pub fn escape_pg_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 const DEFAULT_POOL_MAX_SIZE: usize = 32;
@@ -484,7 +501,33 @@ fn normalize_text_casts(sql: &str) -> std::borrow::Cow<'_, str> {
     let bytes = sql.as_bytes();
     let mut out = String::with_capacity(sql.len() + 32);
     let mut i = 0;
+    let mut in_single_quote = false;
     while i < bytes.len() {
+        if in_single_quote {
+            if bytes[i] == b'\'' {
+                out.push('\'');
+                i += 1;
+                if i < bytes.len() && bytes[i] == b'\'' {
+                    out.push('\'');
+                    i += 1;
+                } else {
+                    in_single_quote = false;
+                }
+            } else {
+                let Some(ch) = sql[i..].chars().next() else {
+                    break;
+                };
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            continue;
+        }
+        if bytes[i] == b'\'' {
+            in_single_quote = true;
+            out.push('\'');
+            i += 1;
+            continue;
+        }
         if bytes[i] == b'$' {
             let start = i;
             i += 1;
@@ -523,6 +566,17 @@ fn normalize_text_casts(sql: &str) -> std::borrow::Cow<'_, str> {
     }
     std::borrow::Cow::Owned(out)
 }
+
+    /// Acquire a pooled PostgreSQL connection for starting an explicit transaction.
+    pub async fn acquire(&self) -> Result<PgConn, String> {
+        let conn = self.pool.get().await.map_err(|e| {
+            format!(
+                "pg pool get {}:{}: {}",
+                self.config.host, self.config.port, e
+            )
+        })?;
+        Ok(PgConn { conn })
+    }
 
     /// Execute a parameterized PostgreSQL Extended Query (`$1`, `$2`, ...) using
     /// protocol-level parameter binding and return rows converted into [`PgRow`].
@@ -574,6 +628,75 @@ fn normalize_text_casts(sql: &str) -> std::borrow::Cow<'_, str> {
         conn.execute(&stmt, params)
             .await
             .map_err(|e| format_pg_error(&e))
+    }
+}
+
+/// Pooled PostgreSQL connection handle used to start explicit transactions.
+pub struct PgConn {
+    conn: DeadpoolPgObject,
+}
+
+impl PgConn {
+    /// Start a PostgreSQL transaction. Dropping [`PgTx`] without calling [`PgTx::commit`]
+    /// automatically rolls back the transaction.
+    pub async fn begin(&mut self) -> Result<PgTx<'_>, String> {
+        let tx = self
+            .conn
+            .transaction()
+            .await
+            .map_err(|e| format_pg_error(&e))?;
+        Ok(PgTx { tx })
+    }
+}
+
+/// Active PostgreSQL transaction supporting parameterized queries and automatic rollback on drop.
+pub struct PgTx<'a> {
+    tx: DeadpoolPgTransaction<'a>,
+}
+
+impl<'a> PgTx<'a> {
+    pub async fn query_params(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<PgRow>, String> {
+        let effective_sql = PgClient::normalize_text_casts(sql);
+        let stmt = self
+            .tx
+            .prepare_cached(effective_sql.as_ref())
+            .await
+            .map_err(|e| format_pg_error(&e))?;
+        let pg_rows = self
+            .tx
+            .query(&stmt, params)
+            .await
+            .map_err(|e| format_pg_error(&e))?;
+        let mut rows = Vec::with_capacity(pg_rows.len());
+        for row in pg_rows {
+            rows.push(postgres_row_to_pg_row(&row)?);
+        }
+        Ok(rows)
+    }
+
+    pub async fn execute_params(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<u64, String> {
+        let effective_sql = PgClient::normalize_text_casts(sql);
+        let stmt = self
+            .tx
+            .prepare_cached(effective_sql.as_ref())
+            .await
+            .map_err(|e| format_pg_error(&e))?;
+        self.tx
+            .execute(&stmt, params)
+            .await
+            .map_err(|e| format_pg_error(&e))
+    }
+
+    pub async fn commit(self) -> Result<(), String> {
+        self.tx.commit().await.map_err(|e| format_pg_error(&e))
     }
 }
 

@@ -1,7 +1,6 @@
 //! Control-plane route dispatcher (`GatewayApp`).
 //! Wire types live in [`crate::http_wire`] and TCP/SSE serving lives in [`crate::http_server`].
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::auth::{AuthPrincipal, AuthService, Role};
@@ -15,7 +14,7 @@ use crate::infra::health_probe::HttpDependencyProbe;
 use crate::streams::EventStreamHub;
 
 pub use crate::http_server::serve;
-pub(crate) use crate::http_wire::{format_unix_iso, json_user_id, send_smtp_verification_email};
+pub(crate) use crate::http_wire::{format_unix_iso, json_user_id};
 pub use crate::http_wire::{HttpRequest, HttpResponse};
 
 /// Aggregated control-plane gateway application.
@@ -440,66 +439,6 @@ impl GatewayApp {
             HttpResponse::error(404, "NOT_FOUND", "route not found")
         }
     }
-
-    async fn handle_admin_list_users(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req).await {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let pubkey_hdr = req.header("x-client-pubkey");
-        let mut active_sessions_map: BTreeMap<String, i64> = BTreeMap::new();
-        if let Some(ref pg) = self.pg {
-            if let Ok(srows) = pg.query_params(
-                "SELECT user_id::text AS uid, COUNT(*) AS cnt FROM identity.sessions \
-                 WHERE revoked_at IS NULL AND expires_at > NOW() GROUP BY user_id",
-                &[],
-            ).await {
-                for sr in &srows {
-                    active_sessions_map.insert(sr.get_str("uid"), sr.get_i64("cnt").unwrap_or(0));
-                }
-            }
-        }
-        match self.console.admin_list_users(&principal, pubkey_hdr).await {
-            Ok(users) => {
-                let rows: Vec<String> = users
-                    .iter()
-                    .map(|u| {
-                        let role_str = match u.role {
-                            Role::Admin => "admin",
-                            Role::User => "user",
-                        };
-                        let status_str = if u.is_active { "active" } else { "disabled" };
-                        let active_sess = active_sessions_map.get(&u.id).copied().unwrap_or(0);
-                        format!(
-                            r#"{{"id":{},"username":{},"display_name":{},"email":{},"status":{},"is_active":{},"role":{},"roles":[{}],"password_key_version":{},"password":{},"password_encrypted":{},"active_sessions":{},"created_at":{},"last_login_at":null}}"#,
-                            json_user_id(&u.id),
-                            json_string(&u.username),
-                            json_string(&u.username),
-                            json_string(&u.email),
-                            json_string(status_str),
-                            u.is_active,
-                            json_string(role_str),
-                            json_string(role_str),
-                            json_string(&format!("v{}", u.password_key_version)),
-                            json_opt_string(u.password_encrypted.as_deref()),
-                            json_opt_string(u.password_encrypted.as_deref()),
-                            active_sess,
-                            json_string(&format_unix_iso(u.created_at)),
-                        )
-                    })
-                    .collect();
-                HttpResponse::json(200, format!("[{}]", rows.join(",")))
-            }
-            Err(ConsoleError::Forbidden) => {
-                HttpResponse::error(403, "FORBIDDEN", "admin role required")
-            }
-            Err(ConsoleError::InvalidClientPubkey(m)) => {
-                HttpResponse::error(400, "INVALID_CLIENT_PUBKEY", &m)
-            }
-            Err(e) => HttpResponse::error(500, "ADMIN_ERROR", &e.to_string()),
-        }
-    }
-
 
     async fn handle_admin_reveal_password(&self, req: &HttpRequest, user_id: &str) -> HttpResponse {
         let principal = match self.authenticate(req).await {

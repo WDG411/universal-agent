@@ -208,6 +208,9 @@ async fn handle_axum_request(State(state): State<HttpServerState>, req: Request)
     }
 
     let clean_path = http_req.path.split('?').next().unwrap_or(&http_req.path);
+    if clean_path.starts_with("/api/") {
+        crate::domains::console::http::record_api_request(app.pg.clone());
+    }
     if http_req.method == "GET" {
         if clean_path == "/api/knowledge/events" {
             return stream_knowledge_events(app, http_req, shutdown).await;

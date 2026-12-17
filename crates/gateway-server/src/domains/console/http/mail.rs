@@ -2,7 +2,6 @@
 
 use crate::crypto::{parse_client_pubkey_header, wrap_optional_secret};
 use crate::http::{format_unix_iso, GatewayApp, HttpRequest, HttpResponse};
-use crate::http_aligned::require_admin;
 use crate::json::{json_opt_string, json_string, parse_json};
 use crate::modules::console_pg;
 
@@ -108,7 +107,7 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        if let Err(resp) = require_admin(&principal) {
+        if let Err(resp) = self.require_permission(&principal, "console:mail:write").await {
             return resp;
         }
         let json = match parse_json(&req.body) {
@@ -203,7 +202,7 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        if let Err(resp) = require_admin(&principal) {
+        if let Err(resp) = self.require_permission(&principal, "console:mail:write").await {
             return resp;
         }
         let json = match parse_json(&req.body) {
@@ -260,7 +259,7 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        if let Err(resp) = require_admin(&principal) {
+        if let Err(resp) = self.require_permission(&principal, "console:mail:write").await {
             return resp;
         }
         let json = match parse_json(&req.body) {
@@ -326,7 +325,7 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        if let Err(resp) = require_admin(&principal) {
+        if let Err(resp) = self.require_permission(&principal, "console:mail:read").await {
             return resp;
         }
         if let Some(ref pg) = self.pg {

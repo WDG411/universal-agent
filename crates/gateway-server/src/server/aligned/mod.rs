@@ -3,7 +3,7 @@
 //!
 //! Pure standard library (zero external crates, rustc 1.63.0 compatible).
 
-use crate::auth::{AuthPrincipal, AuthService, Role};
+use crate::auth::Role;
 use crate::http::{GatewayApp, HttpRequest, HttpResponse};
 use crate::json::{json_string, parse_json, JsonValue};
 use crate::modules::{auth_pg::PgRefreshSessionStore, console_pg};
@@ -16,13 +16,6 @@ pub(crate) fn parse_pg_uid(user_id: &str) -> Result<i64, HttpResponse> {
         .trim()
         .parse::<i64>()
         .map_err(|_| HttpResponse::error(400, "INVALID_USER_ID", "invalid numeric user id"))
-}
-
-pub(crate) fn require_admin(principal: &AuthPrincipal) -> Result<(), HttpResponse> {
-    if AuthService::require_role(principal, Role::Admin).is_err() {
-        return Err(HttpResponse::error(403, "FORBIDDEN", "admin role required"));
-    }
-    Ok(())
 }
 
 pub(crate) fn extract_query_param(path: &str, key: &str) -> Option<String> {
@@ -201,7 +194,7 @@ impl GatewayApp {
             .auth
             .issue_access_token_for_user(&user, Some(&session_id))
             .await;
-        let user_json = Self::user_dto_json(&user);
+        let user_json = self.user_dto_json_with_rbac(&user).await;
         HttpResponse::json(
             200,
             format!(

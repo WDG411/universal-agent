@@ -157,45 +157,83 @@ impl GatewayApp {
             .get_str("upstream_name")
             .map(|s| s.trim())
             .filter(|s| !s.is_empty());
-        if platform_id.is_empty() {
-            return HttpResponse::error(400, "INVALID_REQUEST", "platform_id is required");
-        }
-        let platforms = match self.model_catalog.list_platforms(&principal.user_id).await {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
-        };
-        let platform = match platforms.into_iter().find(|p| p.id == platform_id) {
-            Some(p) => p,
-            None => return HttpResponse::error(404, "PLATFORM_NOT_FOUND", "platform not found"),
-        };
-        let base_url = match normalize_provider_base_url(
-            &platform.provider,
-            platform.base_url.as_deref(),
-        ) {
-            Ok(u) => u,
-            Err(e) => {
-                return HttpResponse::json(
-                    200,
-                    format!(
-                        r#"{{"ok":false,"message":{},"error_code":"INVALID_BASE_URL"}}"#,
-                        json_string(&e),
-                    ),
+        let (base_url, api_key, allow_local) = if !platform_id.is_empty() {
+            let platforms = match self.model_catalog.list_platforms(&principal.user_id).await {
+                Ok(v) => v,
+                Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
+            };
+            let platform = match platforms.into_iter().find(|p| p.id == platform_id) {
+                Some(p) => p,
+                None => return HttpResponse::error(404, "PLATFORM_NOT_FOUND", "platform not found"),
+            };
+            let resolved_url = match normalize_provider_base_url(
+                &platform.provider,
+                platform.base_url.as_deref(),
+            ) {
+                Ok(u) => u,
+                Err(e) => {
+                    return HttpResponse::json(
+                        200,
+                        format!(
+                            r#"{{"ok":false,"message":{},"error_code":"INVALID_BASE_URL"}}"#,
+                            json_string(&e),
+                        ),
+                    );
+                }
+            };
+            let resolved_key = match self.model_catalog.decrypt_platform_key(&platform) {
+                Ok(k) => k,
+                Err(e) => {
+                    return HttpResponse::json(
+                        200,
+                        format!(
+                            r#"{{"ok":false,"message":{},"error_code":"KEY_DECRYPT_FAILED"}}"#,
+                            json_string(&e),
+                        ),
+                    );
+                }
+            };
+            (
+                resolved_url,
+                resolved_key,
+                platform.provider.eq_ignore_ascii_case("ollama"),
+            )
+        } else {
+            let raw_provider = json.get_str("provider").unwrap_or("custom").trim();
+            let raw_base = json
+                .get_str("base_url")
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if raw_base.is_none() && raw_provider.eq_ignore_ascii_case("custom") {
+                return HttpResponse::error(
+                    400,
+                    "INVALID_REQUEST",
+                    "platform_id or base_url is required",
                 );
             }
+            let resolved_url = match normalize_provider_base_url(raw_provider, raw_base) {
+                Ok(u) => u,
+                Err(e) => {
+                    return HttpResponse::json(
+                        200,
+                        format!(
+                            r#"{{"ok":false,"message":{},"error_code":"INVALID_BASE_URL"}}"#,
+                            json_string(&e),
+                        ),
+                    );
+                }
+            };
+            let resolved_key = json
+                .get_str("api_key")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            (
+                resolved_url,
+                resolved_key,
+                raw_provider.eq_ignore_ascii_case("ollama"),
+            )
         };
-        let api_key = match self.model_catalog.decrypt_platform_key(&platform) {
-            Ok(k) => k,
-            Err(e) => {
-                return HttpResponse::json(
-                    200,
-                    format!(
-                        r#"{{"ok":false,"message":{},"error_code":"KEY_DECRYPT_FAILED"}}"#,
-                        json_string(&e),
-                    ),
-                );
-            }
-        };
-        let allow_local = platform.provider.eq_ignore_ascii_case("ollama");
         match models_ext::test_platform_connection_with_options(
             &base_url,
             api_key.as_deref(),

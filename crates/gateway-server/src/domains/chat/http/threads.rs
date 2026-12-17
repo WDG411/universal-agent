@@ -195,13 +195,38 @@ impl GatewayApp {
         let msgs: Vec<serde_json::Value> = raw_msgs
             .iter()
             .map(|m| {
+                if m.compliance_status.is_violation() {
+                    let reason = m
+                        .compliance_reason
+                        .as_deref()
+                        .unwrap_or("compliance_violation");
+                    let notice = format!("该消息未通过合规审核（{reason}），内容已屏蔽。");
+                    return serde_json::json!({
+                        "id": m.id,
+                        "conversation_id": m.conversation_id,
+                        "role": m.role,
+                        "content": "",
+                        "reasoning": serde_json::Value::Null,
+                        "tool_calls": [],
+                        "compliance_violation": {
+                            "violated_rules": [reason],
+                            "reason": reason,
+                            "notice": notice,
+                        },
+                        "duration_ms": m.duration_ms,
+                        "created_at": format_unix_iso(m.created_at),
+                    });
+                }
                 let tc_list = tools_by_msg.remove(&m.id).unwrap_or_default();
                 serde_json::json!({
                     "id": m.id,
                     "conversation_id": m.conversation_id,
                     "role": m.role,
                     "content": m.content,
+                    "reasoning": m.reasoning_content,
                     "tool_calls": tc_list,
+                    "compliance_violation": serde_json::Value::Null,
+                    "duration_ms": m.duration_ms,
                     "created_at": format_unix_iso(m.created_at),
                 })
             })

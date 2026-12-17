@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use crate::crypto::unix_now_secs;
 use crate::http::{format_unix_iso, GatewayApp, HttpRequest, HttpResponse};
-use crate::http_aligned::require_admin;
 use crate::json::{json_opt_string, json_string, parse_json, JsonValue};
 use crate::modules::console_pg;
 use crate::pg::PgClient;
@@ -238,7 +237,7 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        if let Err(resp) = require_admin(&principal) {
+        if let Err(resp) = self.require_permission(&principal, "system:settings:write").await {
             return resp;
         }
         let (overrides, updated_iso) = self.load_prompt_overrides().await;
@@ -260,7 +259,7 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        if let Err(resp) = require_admin(&principal) {
+        if let Err(resp) = self.require_permission(&principal, "system:settings:write").await {
             return resp;
         }
         let json = match parse_json(&req.body) {
@@ -315,7 +314,7 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        if let Err(resp) = require_admin(&principal) {
+        if let Err(resp) = self.require_permission(&principal, "system:settings:write").await {
             return resp;
         }
         let json = match parse_json(&req.body) {

@@ -107,3 +107,25 @@ fn decodes_extended_query_binary_types_into_pg_row_strings() {
     let cell = PgTextCell::from_sql(&Type::INT4, &77_i32.to_be_bytes()).unwrap();
     assert_eq!(cell.0, "77");
 }
+
+#[test]
+fn normalize_text_casts_skips_string_literals_and_arrays() {
+    assert_eq!(
+        PgClient::normalize_text_casts("SELECT $1::uuid, $2::jsonb, $3::timestamptz").as_ref(),
+        "SELECT $1::text::uuid, $2::text::jsonb, $3::text::timestamptz"
+    );
+    assert_eq!(
+        PgClient::normalize_text_casts("SELECT '$1::uuid', 'it''s $2::jsonb', $3::uuid").as_ref(),
+        "SELECT '$1::uuid', 'it''s $2::jsonb', $3::text::uuid"
+    );
+    assert_eq!(
+        PgClient::normalize_text_casts("SELECT $1::text[]::uuid[]").as_ref(),
+        "SELECT $1::text[]::uuid[]"
+    );
+}
+
+#[test]
+fn escape_pg_like_escapes_backslash_percent_and_underscore() {
+    assert_eq!(escape_pg_like("100%_a\\b"), r"100\%\_a\\b");
+    assert_eq!(escape_pg_like("plain text"), "plain text");
+}

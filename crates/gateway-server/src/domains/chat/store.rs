@@ -80,11 +80,39 @@ impl PgConversationStore {
     }
 
     fn row_to_message(row: &PgRow) -> MessageRecord {
+        let reasoning = row
+            .get("reasoning_content")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let model_id = row
+            .get("model_id")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let duration_ms = row
+            .get("metadata")
+            .and_then(|raw| parse_json(raw).ok())
+            .and_then(|v| v.get_u64("duration_ms"));
+        let compliance_status = row
+            .get("compliance_status")
+            .map(compliance_from_pg)
+            .unwrap_or(ComplianceStatus::Pending);
+        let compliance_reason = row
+            .get("compliance_reason")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         MessageRecord {
             id: row.get_str("id"),
             conversation_id: row.get_str("thread_id"),
             role: row.get_str("role"),
             content: row.get_str("content"),
+            reasoning_content: reasoning,
+            model_id,
+            duration_ms,
+            compliance_status,
+            compliance_reason,
             created_at: row.get_u64("created_epoch").unwrap_or(0),
         }
     }
@@ -311,13 +339,17 @@ impl ConversationStore for PgConversationStore {
         if !is_uuid_like(&msg.conversation_id) {
             return None;
         }
+        let metadata_json = match msg.duration_ms {
+            Some(dur) => format!(r#"{{"duration_ms":{dur}}}"#),
+            None => "{}".to_string(),
+        };
         let sql = "WITH target_thread AS ( \
                 SELECT id, user_id FROM conversation.threads WHERE id = $1::uuid \
             ), next_seq AS ( \
                 SELECT COALESCE(MAX(seq), 0) + 1 AS s FROM conversation.messages WHERE thread_id = $1::uuid \
             ), ins AS ( \
-                INSERT INTO conversation.messages (thread_id, user_id, seq, role, content) \
-                SELECT t.id, t.user_id, n.s, $2, $3 \
+                INSERT INTO conversation.messages (thread_id, user_id, seq, role, content, reasoning_content, model_id, metadata) \
+                SELECT t.id, t.user_id, n.s, $2, $3, $4, $5, $6::jsonb \
                 FROM target_thread t CROSS JOIN next_seq n \
                 RETURNING id \
             ), touch AS ( \
@@ -327,7 +359,17 @@ impl ConversationStore for PgConversationStore {
             ) \
             SELECT id::text AS id FROM ins";
         self.pg
-            .query_params(sql, &[&msg.conversation_id, &msg.role, &msg.content])
+            .query_params(
+                sql,
+                &[
+                    &msg.conversation_id,
+                    &msg.role,
+                    &msg.content,
+                    &msg.reasoning_content,
+                    &msg.model_id,
+                    &metadata_json,
+                ],
+            )
             .await
             .ok()
             .and_then(|rows| rows.first().map(|r| r.get_str("id")))
@@ -339,6 +381,8 @@ impl ConversationStore for PgConversationStore {
             return Vec::new();
         }
         let sql = "SELECT id::text AS id, thread_id::text AS thread_id, role, content, \
+             reasoning_content, model_id, metadata::text AS metadata, \
+             compliance_status, compliance_reason, \
              EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch \
              FROM conversation.messages WHERE thread_id = $1::uuid \
              ORDER BY seq ASC, created_at ASC";
@@ -360,8 +404,11 @@ impl ConversationStore for PgConversationStore {
             return Vec::new();
         }
         let lim = limit.max(1) as i64;
-        let sql = "SELECT id, thread_id, role, content, created_epoch FROM ( \
-             SELECT id::text AS id, thread_id::text AS thread_id, role, content, seq, created_at, \
+        let sql = "SELECT id, thread_id, role, content, reasoning_content, model_id, metadata, \
+             compliance_status, compliance_reason, created_epoch FROM ( \
+             SELECT id::text AS id, thread_id::text AS thread_id, role, content, \
+             reasoning_content, model_id, metadata::text AS metadata, \
+             compliance_status, compliance_reason, seq, created_at, \
              EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch \
              FROM conversation.messages WHERE thread_id = $1::uuid \
              ORDER BY seq DESC, created_at DESC \

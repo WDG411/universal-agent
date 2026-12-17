@@ -9,7 +9,6 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::http::{GatewayApp, HttpRequest, HttpResponse};
-use crate::http_aligned::require_admin;
 use crate::json::{json_opt_string, json_string, parse_json, JsonValue};
 
 const TTS_SPEAKERS_CACHE_KEY: &str = "cache:cosyvoice:speakers";
@@ -198,7 +197,7 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        if let Err(resp) = require_admin(&principal) {
+        if let Err(resp) = self.require_permission(&principal, "system:settings:write").await {
             return resp;
         }
 
@@ -367,7 +366,7 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        if let Err(resp) = require_admin(&principal) {
+        if let Err(resp) = self.require_permission(&principal, "system:settings:write").await {
             return resp;
         }
 
@@ -463,7 +462,7 @@ impl GatewayApp {
             Ok(p) => p,
             Err(resp) => return resp,
         };
-        if let Err(resp) = require_admin(&principal) {
+        if let Err(resp) = self.require_permission(&principal, "system:settings:write").await {
             return resp;
         }
 

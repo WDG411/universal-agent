@@ -1,7 +1,7 @@
 //! Authentication & session handlers for [`GatewayApp`].
 
-use crate::auth::{AuthError, Role};
-use crate::http::{format_unix_iso, json_user_id, send_smtp_verification_email, GatewayApp, HttpRequest, HttpResponse};
+use crate::auth::AuthError;
+use crate::http::{json_user_id, GatewayApp, HttpRequest, HttpResponse};
 use crate::json::{json_string, parse_json};
 
 impl GatewayApp {
@@ -65,7 +65,15 @@ impl GatewayApp {
                 }
             }
         }
-        if let Err(err) = send_smtp_verification_email(&self.config, email.trim(), &code).await {
+        if let Err(err) = crate::domains::console::http::send_verification_email_via_pool(
+            self.pg.as_ref(),
+            self.auth.cipher().as_ref(),
+            &self.config,
+            email.trim(),
+            &code,
+        )
+        .await
+        {
             return HttpResponse::error(502, "MAIL_SEND_FAILED", &err);
         }
         HttpResponse::json(
@@ -97,12 +105,9 @@ impl GatewayApp {
         }
         let role = crate::modules::auth_pg::enforce_public_register_role();
 
-        let smtp_enabled = self
-            .config
-            .smtp_host
-            .as_deref()
-            .map(|h| !h.trim().is_empty())
-            .unwrap_or(false);
+        let smtp_enabled =
+            crate::domains::console::http::has_active_smtp_sender(self.pg.as_ref(), &self.config)
+                .await;
         if smtp_enabled || verification_code.is_some() {
             let code_str = verification_code.unwrap_or("");
             if self.redis_pool.is_some() {
@@ -124,7 +129,10 @@ impl GatewayApp {
 
         match self.auth.register(username, email, password, role).await {
             Ok(u) => {
-                let user_json = Self::user_dto_json(&u);
+                if let Some(ref pg) = self.pg {
+                    crate::domains::console::http::inc_daily_metric(pg, "new_users", 1).await;
+                }
+                let user_json = self.user_dto_json_with_rbac(&u).await;
                 if let Ok(resp) = self.auth.login(username, password).await {
                     let hdrs = self.issue_refresh_cookie_headers(req, &resp.user_id, &resp.session_id).await;
                     HttpResponse::json(
@@ -218,31 +226,6 @@ impl GatewayApp {
         ]
     }
 
-    pub(crate) fn user_dto_json(u: &crate::auth::UserRecord) -> String {
-        let (role_str, roles_arr, perms_arr) = match u.role {
-            Role::Admin => {
-                let perms: Vec<String> = crate::http_aligned::ALL_ADMIN_PERMISSIONS
-                    .iter()
-                    .map(|(code, _, _)| json_string(code))
-                    .collect();
-                ("admin", r#"["admin"]"#, format!("[{}]", perms.join(",")))
-            }
-            Role::User => ("member", r#"["user"]"#, "[]".to_string()),
-        };
-        format!(
-            r#"{{"id":{},"username":{},"display_name":{},"email":{},"role":{},"roles":{},"permissions":{},"is_active":{},"created_at":{}}}"#,
-            json_user_id(&u.id),
-            json_string(&u.username),
-            json_string(&u.username),
-            json_string(&u.email),
-            json_string(role_str),
-            roles_arr,
-            perms_arr,
-            u.is_active,
-            json_string(&format_unix_iso(u.created_at))
-        )
-    }
-
     pub(crate) async fn handle_login(&self, req: &HttpRequest) -> HttpResponse {
         let json = match parse_json(&req.body) {
             Ok(v) => v,
@@ -257,21 +240,17 @@ impl GatewayApp {
 
         match self.auth.login(identifier, password).await {
             Ok(resp) => {
-                let user_json = self
-                    .auth
-                    .user_store()
-                    .find_by_id(&resp.user_id)
-                    .await
-                    .map(|u| Self::user_dto_json(&u))
-                    .unwrap_or_else(|| {
-                        format!(
-                            r#"{{"id":{},"username":{},"display_name":{},"email":"","role":{},"is_active":true,"created_at":"0"}}"#,
-                            json_user_id(&resp.user_id),
-                            json_string(&resp.username),
-                            json_string(&resp.username),
-                            json_string(resp.role.as_str())
-                        )
-                    });
+                let user_json = match self.auth.user_store().find_by_id(&resp.user_id).await {
+                    Some(u) => self.user_dto_json_with_rbac(&u).await,
+                    None => format!(
+                        r#"{{"id":{},"username":{},"display_name":{},"email":"","role":{},"roles":[{}],"permissions":[],"is_active":true,"created_at":"0"}}"#,
+                        json_user_id(&resp.user_id),
+                        json_string(&resp.username),
+                        json_string(&resp.username),
+                        json_string(resp.role.as_str()),
+                        json_string(resp.role.as_str()),
+                    ),
+                };
                 let hdrs = self.issue_refresh_cookie_headers(req, &resp.user_id, &resp.session_id).await;
                 HttpResponse::json(
                     200,
@@ -307,7 +286,7 @@ impl GatewayApp {
             Err(resp) => return resp,
         };
         match self.auth.user_store().find_by_id(&principal.user_id).await {
-            Some(u) => HttpResponse::json(200, Self::user_dto_json(&u)),
+            Some(u) => HttpResponse::json(200, self.user_dto_json_with_rbac(&u).await),
             None => HttpResponse::error(404, "USER_NOT_FOUND", "user not found"),
         }
     }

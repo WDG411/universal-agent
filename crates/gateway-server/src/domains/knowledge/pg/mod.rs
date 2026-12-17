@@ -180,29 +180,32 @@ pub async fn update_base(
 /// strictly scoped to `user_id`. Returns `true` if a base was deleted.
 pub async fn delete_base(pg: &PgClient, user_id: i64, kb_id: &str) -> Result<bool, String> {
     let kb_id_clean = validate_nonblank("kb_id", kb_id, 64)?;
-    pg.execute_params(
+    let mut conn = pg.acquire().await?;
+    let tx = conn.begin().await?;
+    tx.execute_params(
         "DELETE FROM knowledge.parent_chunks \
          WHERE doc_id IN (SELECT id FROM knowledge.documents WHERE kb_id::text = $1 AND user_id = $2)",
         &[&kb_id_clean, &user_id],
     )
     .await?;
-    pg.execute_params(
+    tx.execute_params(
         "DELETE FROM knowledge.ingestion_jobs \
          WHERE user_id = $1 AND doc_id IN (SELECT id FROM knowledge.documents WHERE kb_id::text = $2 AND user_id = $1)",
         &[&user_id, &kb_id_clean],
     )
     .await?;
-    pg.execute_params(
+    tx.execute_params(
         "DELETE FROM knowledge.documents WHERE kb_id::text = $1 AND user_id = $2",
         &[&kb_id_clean, &user_id],
     )
     .await?;
-    let rows = pg
+    let rows = tx
         .query_params(
             "DELETE FROM knowledge.bases WHERE id::text = $1 AND user_id = $2 RETURNING id::text AS id",
             &[&kb_id_clean, &user_id],
         )
         .await?;
+    tx.commit().await?;
     Ok(!rows.is_empty())
 }
 
@@ -281,19 +284,21 @@ pub async fn delete_document(
 ) -> Result<bool, String> {
     let kb_id_clean = validate_nonblank("kb_id", kb_id, 64)?;
     let doc_id_clean = validate_nonblank("doc_id", doc_id, 64)?;
-    pg.execute_params(
+    let mut conn = pg.acquire().await?;
+    let tx = conn.begin().await?;
+    tx.execute_params(
         "DELETE FROM knowledge.parent_chunks \
          WHERE doc_id::text = $1 AND EXISTS (SELECT 1 FROM knowledge.documents WHERE id::text = $1 AND kb_id::text = $2 AND user_id = $3)",
         &[&doc_id_clean, &kb_id_clean, &user_id],
     )
     .await?;
-    pg.execute_params(
+    tx.execute_params(
         "DELETE FROM knowledge.ingestion_jobs \
          WHERE doc_id::text = $1 AND user_id = $2",
         &[&doc_id_clean, &user_id],
     )
     .await?;
-    let rows = pg
+    let rows = tx
         .query_params(
             "DELETE FROM knowledge.documents \
              WHERE id::text = $1 AND kb_id::text = $2 AND user_id = $3 \
@@ -301,6 +306,7 @@ pub async fn delete_document(
             &[&doc_id_clean, &kb_id_clean, &user_id],
         )
         .await?;
+    tx.commit().await?;
     Ok(!rows.is_empty())
 }
 

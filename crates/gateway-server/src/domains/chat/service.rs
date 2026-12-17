@@ -120,6 +120,11 @@ pub struct MessageRecord {
     pub conversation_id: String,
     pub role: String,
     pub content: String,
+    pub reasoning_content: Option<String>,
+    pub model_id: Option<String>,
+    pub duration_ms: Option<u64>,
+    pub compliance_status: ComplianceStatus,
+    pub compliance_reason: Option<String>,
     pub created_at: u64,
 }
 
@@ -377,6 +382,19 @@ impl ConversationService {
         role: &str,
         content: &str,
     ) -> Result<MessageRecord, ConversationError> {
+        self.add_message_rich(conversation_id, role, content, None, None, None)
+            .await
+    }
+
+    pub async fn add_message_rich(
+        &self,
+        conversation_id: &str,
+        role: &str,
+        content: &str,
+        reasoning_content: Option<&str>,
+        model_id: Option<&str>,
+        duration_ms: Option<u64>,
+    ) -> Result<MessageRecord, ConversationError> {
         if self.store.get(conversation_id).await.is_none() {
             return Err(ConversationError::NotFound(conversation_id.to_string()));
         }
@@ -386,6 +404,17 @@ impl ConversationService {
             conversation_id: conversation_id.to_string(),
             role: role.to_string(),
             content: content.to_string(),
+            reasoning_content: reasoning_content
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+            model_id: model_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+            duration_ms,
+            compliance_status: ComplianceStatus::Pending,
+            compliance_reason: None,
             created_at: unix_now_secs(),
         };
         if let Some(real_id) = self.store.append_message(msg.clone()).await {

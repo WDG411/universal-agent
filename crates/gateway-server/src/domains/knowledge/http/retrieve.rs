@@ -357,6 +357,14 @@ impl GatewayApp {
         let top_k_usize = (top_k as usize).clamp(1, 20);
         let bases = knowledge_pg::list_bases(pg, uid).await.unwrap_or_default();
         let opts = super::extract_kb_retrieval_options(&bases, kb_ids);
+        let effective_query = super::maybe_expand_retrieval_query(
+            pg,
+            uid,
+            &self.config.app_secret_key,
+            self.config.active_key_version,
+            query,
+        )
+        .await;
         let recall_limit = if opts.rerank_enabled {
             (top_k_usize * 3).clamp(top_k_usize, 30)
         } else {
@@ -365,7 +373,13 @@ impl GatewayApp {
 
         let mut dense_candidates: Vec<super::RetrievalCandidate> = Vec::new();
         if let Some(ref milvus) = self.milvus_v2 {
-            match embed_texts_real(Some(pg), uid, &opts.embedding_model, &[query.to_string()]).await
+            match embed_texts_real(
+                Some(pg),
+                uid,
+                &opts.embedding_model,
+                &[effective_query.clone()],
+            )
+            .await
             {
                 Ok((vecs, _dim)) => {
                     if let Some(query_vec) = vecs.first().filter(|v| !v.is_empty()) {
@@ -375,22 +389,16 @@ impl GatewayApp {
                                 uid,
                                 kb_ids,
                                 query_vec,
-                                recall_limit,
+                                recall_limit.saturating_mul(2).max(recall_limit),
                             )
                             .await
                         {
                             for h in milvus_hits {
-                                let file_name = Self::fetch_owned_document(pg, uid, &h.doc_id)
-                                    .await
-                                    .ok()
-                                    .flatten()
-                                    .map(|d| d.file_name)
-                                    .unwrap_or_default();
                                 dense_candidates.push(super::RetrievalCandidate {
                                     parent_id: h.parent_id,
                                     kb_id: h.kb_id,
                                     doc_id: h.doc_id,
-                                    file_name,
+                                    file_name: String::new(),
                                     section_path: Vec::new(),
                                     content: h.chunk_text,
                                     score: h.score as f64,
@@ -407,9 +415,11 @@ impl GatewayApp {
                 }
             }
         }
+        dense_candidates = super::filter_enabled_dense_candidates(pg, uid, dense_candidates).await;
+        dense_candidates.truncate(recall_limit);
 
         let lexical_candidates = if opts.hybrid_bm25 || dense_candidates.is_empty() {
-            super::search_pg_lexical_candidates(pg, uid, kb_ids, query, recall_limit).await
+            super::search_pg_lexical_candidates(pg, uid, kb_ids, &effective_query, recall_limit).await
         } else {
             Vec::new()
         };

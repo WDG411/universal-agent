@@ -158,20 +158,21 @@ impl UserStore for PgUserStore {
             Role::Admin => "admin",
             Role::User => "user",
         };
-        self.pg
-            .execute_params(
-                "DELETE FROM identity.user_roles WHERE user_id = $1",
-                &[&uid],
-            )
-            .await
-            .map_err(AuthError::InvalidInput)?;
-        self.pg
-            .execute_params(
-                "INSERT INTO identity.user_roles (user_id, role_code) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-                &[&uid, &role_code],
-            )
-            .await
-            .map_err(AuthError::InvalidInput)?;
+        let mut conn = self.pg.acquire().await.map_err(AuthError::InvalidInput)?;
+        let tx = conn.begin().await.map_err(AuthError::InvalidInput)?;
+        tx.execute_params(
+            "DELETE FROM identity.user_roles WHERE user_id = $1",
+            &[&uid],
+        )
+        .await
+        .map_err(AuthError::InvalidInput)?;
+        tx.execute_params(
+            "INSERT INTO identity.user_roles (user_id, role_code) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            &[&uid, &role_code],
+        )
+        .await
+        .map_err(AuthError::InvalidInput)?;
+        tx.commit().await.map_err(AuthError::InvalidInput)?;
         self.find_by_id(user_id)
             .await
             .ok_or_else(|| AuthError::UserNotFound(user_id.to_string()))

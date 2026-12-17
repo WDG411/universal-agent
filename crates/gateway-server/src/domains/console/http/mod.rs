@@ -4,11 +4,18 @@
 
 mod apis_analytics;
 mod mail;
-mod prompts;
+pub(crate) mod metrics;
 mod milvus_control;
+mod prompts;
+mod rbac;
+mod roles;
 mod tts_engines;
 mod users_roles;
 
+pub(crate) use metrics::{
+    flush_pending_api_requests, has_active_smtp_sender, inc_daily_metric, record_api_request,
+    send_verification_email_via_pool,
+};
 pub(crate) use prompts::resolve_system_prompt_value;
 pub(crate) use tts_engines::is_tts_transition_active;
 

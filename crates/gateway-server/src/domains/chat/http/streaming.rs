@@ -87,7 +87,12 @@ impl GatewayApp {
         } = self.prepare_chat_stream_turn(req, conv_id).await?;
 
         let stream_msg_id = format!("msg_live_{}", user_msg_id.as_deref().unwrap_or("0"));
-        let run_id = format!("run_{}", stream_msg_id);
+        let tracked_run_id = self
+            .start_tracked_run_attempt(conv_id, &principal.user_id)
+            .await;
+        let run_id = tracked_run_id
+            .clone()
+            .unwrap_or_else(|| format!("run_{}", stream_msg_id));
         let mut seq: usize = 2;
 
         if !send_frame(&tx, Self::format_sse_run_start(&run_id, conv_id, &stream_msg_id)).await {
@@ -148,6 +153,7 @@ impl GatewayApp {
         let mut ttft_ms: Option<u64> = None;
         let mut total_tokens_acc: u64 = 0;
         let mut final_content = String::new();
+        let mut final_reasoning = String::new();
         let mut final_finish_reason = String::from("stop");
         let mut pending_interrupt: Option<CreatedInterrupt> = None;
         let mut loop_req = stream_req.clone();
@@ -255,6 +261,12 @@ impl GatewayApp {
             total_tokens_acc = total_tokens_acc.saturating_add(summary.total_tokens);
             if !summary.content.is_empty() {
                 final_content.push_str(&summary.content);
+            }
+            if !summary.reasoning_content.is_empty() {
+                if !final_reasoning.is_empty() {
+                    final_reasoning.push('\n');
+                }
+                final_reasoning.push_str(&summary.reasoning_content);
             }
             if !client_alive {
                 break;
@@ -430,6 +442,13 @@ impl GatewayApp {
         let duration_ms = Some(started_at.elapsed().as_millis() as u64);
 
         if let Some(err) = stream_err {
+            self.finish_tracked_run_attempt(
+                tracked_run_id.as_deref(),
+                crate::modules::conversations_pg::RunTerminalStatus::Error,
+                Some("UPSTREAM_LLM_ERROR"),
+                Some(&err),
+            )
+            .await;
             if client_alive {
                 let _ = send_frame(&tx, Self::format_sse_error(seq, &run_id, "UPSTREAM_LLM_ERROR", &err)).await;
             }
@@ -450,7 +469,14 @@ impl GatewayApp {
         let final_msg_id = if !persisted_content.is_empty() || !executed_tool_calls.is_empty() {
             let saved_id = self
                 .conversations
-                .add_message(conv_id, "assistant", &persisted_content)
+                .add_message_rich(
+                    conv_id,
+                    "assistant",
+                    &persisted_content,
+                    (!final_reasoning.trim().is_empty()).then_some(final_reasoning.as_str()),
+                    Some(&chosen_model_id),
+                    duration_ms,
+                )
                 .await
                 .map(|m| m.id)
                 .unwrap_or_else(|_| stream_msg_id.clone());
@@ -538,6 +564,15 @@ impl GatewayApp {
         } else {
             "completed"
         };
+        let term_status = if pending_interrupt.is_some() {
+            crate::modules::conversations_pg::RunTerminalStatus::Interrupted
+        } else if !client_alive {
+            crate::modules::conversations_pg::RunTerminalStatus::Cancelled
+        } else {
+            crate::modules::conversations_pg::RunTerminalStatus::Completed
+        };
+        self.finish_tracked_run_attempt(tracked_run_id.as_deref(), term_status, None, None)
+            .await;
         let done_values = turn_state.to_values_json(&visited_nodes, graph_status);
         self.save_turn_checkpoint(
             conv_id,
