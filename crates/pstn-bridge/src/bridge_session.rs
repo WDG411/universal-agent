@@ -5,7 +5,6 @@
 //! translates hardware call lifecycle events into Proto3 DataChannel `call_state` frames,
 //! and executes `send_dtmf`, `human_takeover`, and `hangup_call` commands.
 
-use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use livekit::options::TrackPublishOptions;
 use livekit::prelude::*;
-use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::audio_stream::native::NativeAudioStream;
 use livekit::webrtc::prelude::{AudioSourceOptions, RtcAudioSource};
@@ -22,13 +20,15 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::audio_dsp::{
-    configured_aec_delay_ms, mix_pcm_saturating, AudioDiagnosticsTracker, WebRtcPstnAudioProcessor,
+    configured_aec_delay_ms, AudioDiagnosticsTracker, WebRtcPstnAudioProcessor,
 };
 use crate::bridge_io::{
-    pop_pcm_slice, publish_call_state, publish_dtmf_sent, publish_json_packet,
-    spawn_downlink_track_reader,
+    notify_gateway_call_answered, notify_gateway_call_ended, publish_call_state,
+    publish_dtmf_sent, publish_json_packet, spawn_downlink_mixer, spawn_downlink_track_reader,
+    spawn_uplink_processor,
 };
 use crate::driver::{DriverEvent, PstnDriver};
+use crate::recorder::CallAudioRecorder;
 
 const MAX_CALL_DURATION: Duration = Duration::from_secs(15 * 60);
 const MAX_UNANSWERED_DURATION: Duration = Duration::from_secs(55);
@@ -77,6 +77,7 @@ struct RunningBridgeCall {
     cancel: CancellationToken,
     room: Option<Arc<Room>>,
     seq: Arc<AtomicU64>,
+    recorder: CallAudioRecorder,
 }
 
 impl BridgeCallManager {
@@ -137,6 +138,17 @@ impl BridgeCallManager {
         let media = self.driver.dial(&req.phone_number, event_tx).await?;
         let cancel = CancellationToken::new();
         let seq = Arc::new(AtomicU64::new(10_000));
+        let recorder = CallAudioRecorder::start(&req.call_id);
+        let snap = ActiveBridgeCallSnapshot {
+            call_id: req.call_id.clone(),
+            thread_id: req.thread_id.clone(),
+            room_name: req.room_name.clone(),
+            phone_number: req.phone_number.clone(),
+            contact_name: req.contact_name.clone(),
+            state: "dialing".to_string(),
+            human_takeover: false,
+            duration_ms: 0,
+        };
 
         {
             let mut g = self.active.lock().unwrap_or_else(|e| e.into_inner());
@@ -148,13 +160,14 @@ impl BridgeCallManager {
                 cancel: cancel.clone(),
                 room: None,
                 seq: seq.clone(),
+                recorder: recorder.clone(),
             });
         }
 
-        let snap = self.active_snapshot().unwrap();
         let mgr = self.clone();
         tokio::spawn(async move {
-            mgr.run_session_loop(req, media, event_rx, seq, cancel).await;
+            mgr.run_session_loop(req, media, event_rx, seq, cancel, recorder)
+                .await;
         });
 
         Ok(snap)
@@ -318,18 +331,29 @@ impl BridgeCallManager {
                 tokio::time::sleep(HANGUP_SIGNAL_FLUSH_DELAY).await;
             }
             c.cancel.cancel();
-            self.notify_gateway_call_ended(&c.meta, final_state, reason, dur_ms)
-                .await;
+            let finished_rec = c.recorder.finish().await;
+            notify_gateway_call_ended(
+                &self.http,
+                &self.gateway_base_url,
+                &self.internal_secret,
+                &c.meta,
+                final_state,
+                reason,
+                dur_ms,
+                finished_rec.as_ref(),
+            )
+            .await;
         }
     }
 
     async fn run_session_loop(
         &self,
         req: StartBridgeCallRequest,
-        mut media: crate::driver::CallMediaChannels,
+        media: crate::driver::CallMediaChannels,
         mut driver_events: mpsc::Receiver<DriverEvent>,
         seq: Arc<AtomicU64>,
         cancel: CancellationToken,
+        recorder: CallAudioRecorder,
     ) {
         let (room, mut room_events) =
             match Room::connect(&req.livekit_url, &req.pstn_token, RoomOptions::default()).await {
@@ -380,6 +404,8 @@ impl BridgeCallManager {
 
         let agent_q: Arc<Mutex<VecDeque<i16>>> = Arc::new(Mutex::new(VecDeque::with_capacity(6400)));
         let user_q: Arc<Mutex<VecDeque<i16>>> = Arc::new(Mutex::new(VecDeque::with_capacity(6400)));
+        let rec_remote_q: Arc<Mutex<VecDeque<i16>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(6400)));
         let call_answered = Arc::new(AtomicBool::new(false));
         let delay_ms = configured_aec_delay_ms();
         let apm_shared = Arc::new(Mutex::new(WebRtcPstnAudioProcessor::new(delay_ms)));
@@ -392,87 +418,27 @@ impl BridgeCallManager {
             req.call_id, delay_ms
         );
 
-        // Task A: Mix 16kHz downlink queues every 20ms, feed WebRTC AEC3 reverse stream natively
-        // at 16kHz, and send to phone driver.
-        let dl_agent = agent_q.clone();
-        let dl_user = user_q.clone();
-        let dl_apm = apm_shared.clone();
-        let dl_diag = diag_shared.clone();
-        let dl_answered = call_answered.clone();
-        let tx_phone = media.tx_to_phone_16k.clone();
-        let dl_cancel = cancel.clone();
-        let dl_task = tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_millis(20));
-            let mut a_buf = [0i16; 320];
-            let mut u_buf = [0i16; 320];
-            let mut mixed = vec![0i16; 320];
-            loop {
-                tokio::select! {
-                    _ = dl_cancel.cancelled() => break,
-                    _ = ticker.tick() => {
-                        pop_pcm_slice(&dl_agent, &mut a_buf);
-                        pop_pcm_slice(&dl_user, &mut u_buf);
-                        if dl_answered.load(Ordering::Relaxed) {
-                            mix_pcm_saturating(&a_buf, &u_buf, &mut mixed);
-                            if let Ok(mut apm) = dl_apm.lock() {
-                                let (far_sq, far_n) = apm.feed_far_16k(&mixed);
-                                if let Ok(mut diag) = dl_diag.lock() {
-                                    diag.record_far(far_sq, far_n);
-                                }
-                            }
-                        } else {
-                            mixed.fill(0);
-                        }
-                        let _ = tx_phone.try_send(mixed.clone());
-                    }
-                }
-            }
-        });
+        let dl_task = spawn_downlink_mixer(
+            agent_q.clone(),
+            user_q.clone(),
+            rec_remote_q.clone(),
+            recorder,
+            apm_shared.clone(),
+            diag_shared.clone(),
+            call_answered.clone(),
+            media.tx_to_phone_16k,
+            cancel.clone(),
+        );
 
-        // Task B: Process 16kHz uplink from phone directly through WebRTC APM (AEC3+NS+HPF+AGC).
-        // While unanswered, emit clean 16kHz silence so ringback tones never enter VAD/ASR.
-        let ul_apm = apm_shared.clone();
-        let ul_diag = diag_shared.clone();
-        let ul_answered = call_answered.clone();
-        let ul_cancel = cancel.clone();
-        let ul_task = tokio::spawn(async move {
-            let mut pcm_16k = Vec::with_capacity(320);
-
-            loop {
-                let maybe_chunk = tokio::select! {
-                    _ = ul_cancel.cancelled() => None,
-                    c = media.rx_from_phone_16k.recv() => c,
-                };
-                let Some(near_16k) = maybe_chunk else {
-                    break;
-                };
-                if ul_answered.load(Ordering::Relaxed) {
-                    if let Ok(mut apm) = ul_apm.lock() {
-                        let (near_sq, out_sq, samples) = apm.process_near_16k(&near_16k, &mut pcm_16k);
-                        let errs = apm.apm_errors();
-                        if let Ok(mut diag) = ul_diag.lock() {
-                            diag.record_near_out(near_sq, out_sq, samples, errs);
-                        }
-                    }
-                } else {
-                    pcm_16k.resize(near_16k.len(), 0);
-                    pcm_16k.fill(0);
-                }
-                if !pcm_16k.is_empty() {
-                    let frame = AudioFrame {
-                        data: Cow::Borrowed(&pcm_16k),
-                        sample_rate: 16_000,
-                        num_channels: 1,
-                        samples_per_channel: pcm_16k.len() as u32,
-                    };
-                    let _ = uplink_source.capture_frame(&frame).await;
-                }
-            }
-            let errs = ul_apm.lock().map(|a| a.apm_errors()).unwrap_or(0);
-            if let Ok(mut diag) = ul_diag.lock() {
-                diag.flush_final(errs);
-            }
-        });
+        let ul_task = spawn_uplink_processor(
+            media.rx_from_phone_16k,
+            uplink_source,
+            apm_shared,
+            diag_shared,
+            call_answered.clone(),
+            rec_remote_q,
+            cancel.clone(),
+        );
 
         let safety_deadline = tokio::time::sleep(MAX_CALL_DURATION);
         tokio::pin!(safety_deadline);
@@ -509,9 +475,19 @@ impl BridgeCallManager {
                             publish_call_state(&room, &seq, &req, self.driver.driver_kind(), "ringing", "", 0).await;
                         }
                         DriverEvent::Active => {
+                            let newly_answered = !is_answered;
                             is_answered = true;
                             call_answered.store(true, Ordering::Relaxed);
                             self.update_state(&req.call_id, "active", true);
+                            if newly_answered {
+                                let http = self.http.clone();
+                                let base = self.gateway_base_url.clone();
+                                let secret = self.internal_secret.clone();
+                                let cid = req.call_id.clone();
+                                tokio::spawn(async move {
+                                    notify_gateway_call_answered(&http, &base, &secret, &cid).await;
+                                });
+                            }
                             publish_call_state(&room, &seq, &req, self.driver.driver_kind(), "active", "", 0).await;
                             let cmd = serde_json::json!({
                                 "type": "call_active",
@@ -614,39 +590,6 @@ impl BridgeCallManager {
                 }
             }
         }
-    }
-
-    async fn notify_gateway_call_ended(
-        &self,
-        meta: &StartBridgeCallRequest,
-        final_state: &str,
-        reason: &str,
-        duration_ms: u64,
-    ) {
-        if self.gateway_base_url.trim().is_empty() || self.internal_secret.trim().is_empty() {
-            return;
-        }
-        let url = format!(
-            "{}/api/pstn/internal/call-ended",
-            self.gateway_base_url.trim_end_matches('/')
-        );
-        let body = serde_json::json!({
-            "call_id": meta.call_id,
-            "thread_id": meta.thread_id,
-            "room_name": meta.room_name,
-            "phone_number": meta.phone_number,
-            "contact_name": meta.contact_name,
-            "state": final_state,
-            "reason": reason,
-            "duration_ms": duration_ms,
-        });
-        let _ = self
-            .http
-            .post(&url)
-            .header("x-internal-secret", &self.internal_secret)
-            .json(&body)
-            .send()
-            .await;
     }
 }
 

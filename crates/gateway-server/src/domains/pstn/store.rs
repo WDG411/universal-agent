@@ -114,6 +114,11 @@ const PSTN_DDL_STATEMENTS: &[&str] = &[
      created_at timestamptz NOT NULL DEFAULT now())",
     "CREATE UNIQUE INDEX IF NOT EXISTS ux_pstn_call_events_call_seq ON conversation.pstn_call_events (call_record_id, seq)",
     "CREATE INDEX IF NOT EXISTS ix_pstn_call_events_call_type ON conversation.pstn_call_events (call_record_id, event_type, seq)",
+    "ALTER TABLE conversation.pstn_calls ADD COLUMN IF NOT EXISTS recording_status varchar(16) NOT NULL DEFAULT 'none'",
+    "ALTER TABLE conversation.pstn_calls ADD COLUMN IF NOT EXISTS recording_object_key varchar(256) NOT NULL DEFAULT ''",
+    "ALTER TABLE conversation.pstn_calls ADD COLUMN IF NOT EXISTS recording_mime varchar(64) NOT NULL DEFAULT ''",
+    "ALTER TABLE conversation.pstn_calls ADD COLUMN IF NOT EXISTS recording_duration_ms bigint NOT NULL DEFAULT 0",
+    "ALTER TABLE conversation.pstn_calls ADD COLUMN IF NOT EXISTS recording_size_bytes bigint NOT NULL DEFAULT 0",
 ];
 
 #[derive(Debug, Clone, Default)]
@@ -174,6 +179,9 @@ pub struct PersistedCallItem {
     pub human_takeover_used: bool,
     pub turn_count: i64,
     pub duration_ms: i64,
+    pub recording_status: String,
+    pub recording_duration_ms: i64,
+    pub recording_size_bytes: i64,
     pub created_at: String,
     pub ended_at: Option<String>,
 }
@@ -571,7 +579,7 @@ pub async fn append_call_event(
          SELECT c.id, \
                 COALESCE((SELECT MAX(e.seq) FROM conversation.pstn_call_events e WHERE e.call_record_id = c.id), 0) + 1, \
                 $2, $3, $4, $5::jsonb, \
-                GREATEST(0, COALESCE(EXTRACT(EPOCH FROM (now() - COALESCE(c.started_at, c.created_at))) * 1000, 0)::int) \
+                GREATEST(0, COALESCE(EXTRACT(EPOCH FROM (now() - COALESCE(c.answered_at, c.started_at, c.created_at))) * 1000, 0)::int) \
          FROM conversation.pstn_calls c \
          WHERE c.call_id = $1",
         &[&call_id, &event_type, &speaker, &content, &metadata_json],
@@ -608,7 +616,9 @@ pub async fn list_recent_calls(
             "SELECT id::text AS id, proposal_id, call_id, thread_id::text AS thread_id, \
              phone_number, contact_name, objective, opening_line, opening_line_source, \
              driver_kind, status, end_reason, summary, dtmf_history, \
-             human_takeover_used, turn_count, duration_ms, created_at, ended_at \
+             human_takeover_used, turn_count, duration_ms, \
+             recording_status, recording_duration_ms, recording_size_bytes, \
+             created_at, ended_at \
              FROM conversation.pstn_calls \
              WHERE user_id = $1 AND status NOT IN ('prepared', 'expired') \
              ORDER BY created_at DESC \
@@ -618,26 +628,6 @@ pub async fn list_recent_calls(
         .await?;
     Ok(rows
         .iter()
-        .map(|r| PersistedCallItem {
-            id: r.get_str("id"),
-            proposal_id: r.get_str("proposal_id"),
-            call_id: r.get("call_id").map(ToString::to_string),
-            thread_id: r.get("thread_id").map(ToString::to_string),
-            phone_number: r.get_str("phone_number"),
-            contact_name: r.get_str("contact_name"),
-            objective: r.get_str("objective"),
-            opening_line: r.get_str("opening_line"),
-            opening_line_source: r.get_str("opening_line_source"),
-            driver_kind: r.get_str("driver_kind"),
-            status: r.get_str("status"),
-            end_reason: r.get_str("end_reason"),
-            summary: r.get_str("summary"),
-            dtmf_history: r.get_str("dtmf_history"),
-            human_takeover_used: r.get_bool("human_takeover_used"),
-            turn_count: r.get_i64("turn_count").unwrap_or(0),
-            duration_ms: r.get_i64("duration_ms").unwrap_or(0),
-            created_at: r.get_str("created_at"),
-            ended_at: r.get("ended_at").map(ToString::to_string),
-        })
+        .map(super::recording_store::row_to_persisted_call_item)
         .collect())
 }

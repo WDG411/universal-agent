@@ -11,6 +11,7 @@
 mod consumers;
 mod ingest;
 mod outbox_relay;
+mod pstn_recording;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,6 +37,8 @@ use self::consumers::{
 };
 use self::ingest::handle_knowledge_ingest;
 use self::outbox_relay::supervise_outbox_relay;
+use self::pstn_recording::handle_pstn_recording;
+pub(crate) use self::pstn_recording::process_pstn_recording_job;
 
 // ============================================================================
 // Queue & Vector Constants
@@ -53,15 +56,17 @@ pub const QUEUE_KNOWLEDGE_INGEST: &str = "q.knowledge.ingest";
 pub const QUEUE_CHAT_COMPLIANCE: &str = "q.chat.compliance";
 pub const QUEUE_MEMORY_EXTRACT: &str = "q.memory.extract";
 pub const QUEUE_MAIL_SEND: &str = "q.mail.send";
+pub const QUEUE_PSTN_RECORDING: &str = "q.pstn.recording";
 pub const DEFAULT_MILVUS_KB_COLLECTION: &str = "kb_chunks_v1";
 pub const DEFAULT_EMBEDDING_DIM: usize = 256;
 
-const ALL_BUSINESS_QUEUES: [&str; 5] = [
+const ALL_BUSINESS_QUEUES: [&str; 6] = [
     QUEUE_RESOURCE_CLEANUP,
     QUEUE_KNOWLEDGE_INGEST,
     QUEUE_CHAT_COMPLIANCE,
     QUEUE_MEMORY_EXTRACT,
     QUEUE_MAIL_SEND,
+    QUEUE_PSTN_RECORDING,
 ];
 
 /// `(retry_queue_name, routing_key_prefix, message_ttl_ms)`
@@ -130,6 +135,16 @@ pub struct MailSendPayload {
     pub event_key: String,
     pub email: String,
     pub code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PstnRecordingArchivePayload {
+    pub event_key: String,
+    pub call_id: String,
+    pub user_id: String,
+    pub thread_id: String,
+    pub local_wav_path: String,
+    pub duration_ms: u64,
 }
 
 // ============================================================================
@@ -202,10 +217,17 @@ pub fn spawn_rabbitmq_workers(
             shutdown.clone(),
         )),
         tokio::spawn(supervise_queue_consumer(
-            amqp_url,
+            amqp_url.clone(),
             QUEUE_MAIL_SEND,
-            deps,
+            deps.clone(),
             handle_mail_send,
+            shutdown.clone(),
+        )),
+        tokio::spawn(supervise_queue_consumer(
+            amqp_url,
+            QUEUE_PSTN_RECORDING,
+            deps,
+            handle_pstn_recording,
             shutdown,
         )),
     ]

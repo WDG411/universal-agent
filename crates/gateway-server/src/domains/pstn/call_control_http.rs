@@ -209,15 +209,92 @@ impl GatewayApp {
         let state = json.get_str("state").unwrap_or("ended");
         let reason = json.get_str("reason").unwrap_or("");
         let duration_ms = json.get_u64("duration_ms").unwrap_or(0);
+        let recording_wav_path = json
+            .get_str("recording_wav_path")
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let recording_duration_ms = json
+            .get_u64("recording_duration_ms")
+            .filter(|&d| d > 0)
+            .unwrap_or(duration_ms);
 
         if !room_name.is_empty() {
             self.pstn_client().leave_voice_media(room_name).await;
         }
         if !call_id.is_empty() {
-            self.archive_call_summary_once(call_id, state, reason, duration_ms)
+            let archived_rec = self
+                .archive_call_summary_once(call_id, state, reason, duration_ms)
                 .await;
+            if let Some(wav_path) = recording_wav_path {
+                self.enqueue_pstn_recording_archive(
+                    call_id,
+                    archived_rec.as_ref(),
+                    wav_path,
+                    recording_duration_ms,
+                )
+                .await;
+            }
         }
         HttpResponse::json(200, r#"{"ok":true}"#.to_string())
+    }
+
+    async fn enqueue_pstn_recording_archive(
+        &self,
+        call_id: &str,
+        rec_opt: Option<&super::policy::ActivePstnCallRecord>,
+        wav_path: &str,
+        duration_ms: u64,
+    ) {
+        let (user_id, thread_id) = if let Some(rec) = rec_opt {
+            (rec.user_id.clone(), rec.thread_id.clone())
+        } else if let Some(ref pg) = self.pg {
+            match find_call_by_call_id(pg, call_id).await {
+                Ok(Some(r)) => (r.user_id, r.thread_id),
+                _ => (String::new(), String::new()),
+            }
+        } else {
+            (String::new(), String::new())
+        };
+        if let Some(ref pg) = self.pg {
+            let _ = super::recording_store::mark_call_recording_processing(pg, call_id, duration_ms)
+                .await;
+        }
+        let payload = crate::infra::rabbitmq_worker::PstnRecordingArchivePayload {
+            event_key: format!("pstn_rec:{call_id}"),
+            call_id: call_id.to_string(),
+            user_id,
+            thread_id,
+            local_wav_path: wav_path.to_string(),
+            duration_ms,
+        };
+        if let Some(ref outbox) = self.outbox {
+            if let Ok(json_str) = serde_json::to_string(&payload) {
+                let _ = outbox
+                    .enqueue_event(
+                        &payload.event_key,
+                        crate::infra::rabbitmq_worker::QUEUE_PSTN_RECORDING,
+                        &json_str,
+                    )
+                    .await;
+                return;
+            }
+        }
+        // Fallback when RabbitMQ outbox is disabled: archive directly in a detached background task.
+        if let (Some(pg), Some(outbox)) = (self.pg.clone(), self.outbox.clone()) {
+            let deps = crate::infra::rabbitmq_worker::WorkerDeps {
+                config: self.config.clone(),
+                pg,
+                outbox,
+                redis_pool: self.redis_pool.clone(),
+                redis_cache: self.redis_cache.clone(),
+                minio: self.minio_s3.clone(),
+                milvus: self.milvus_v2.clone(),
+            };
+            tokio::spawn(async move {
+                let _ = crate::infra::rabbitmq_worker::process_pstn_recording_job(&deps, &payload)
+                    .await;
+            });
+        }
     }
 
     async fn archive_call_summary_once(
@@ -226,16 +303,15 @@ impl GatewayApp {
         state: &str,
         reason: &str,
         duration_ms: u64,
-    ) {
+    ) -> Option<super::policy::ActivePstnCallRecord> {
         let rec = match claim_call_for_summary(call_id) {
             Some(r) => r,
             None => {
-                let Some(ref pg) = self.pg else {
-                    return;
-                };
+                let pg = self.pg.as_ref()?;
                 match find_call_by_call_id(pg, call_id).await {
                     Ok(Some(r)) if !r.summary_archived && !r.thread_id.is_empty() => r,
-                    _ => return,
+                    Ok(Some(r)) => return Some(r),
+                    _ => return None,
                 }
             }
         };
@@ -250,7 +326,7 @@ impl GatewayApp {
         let summary = format_call_archive_summary(&rec, state, reason, duration_ms, turns);
         if let Some(ref pg) = self.pg {
             match mark_call_ended(pg, call_id, state, reason, duration_ms, turns, &summary).await {
-                Ok(false) => return, // Already atomically archived by another path/worker.
+                Ok(false) => return Some(rec),
                 Ok(true) | Err(_) => {}
             }
         }
@@ -258,5 +334,6 @@ impl GatewayApp {
             .conversations
             .add_message(&rec.thread_id, "assistant", &summary)
             .await;
+        Some(rec)
     }
 }

@@ -5,3 +5,4 @@ mod bridge_io;
 pub mod bridge_session;
 pub mod driver;
 pub mod http_api;
+pub mod recorder;

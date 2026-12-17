@@ -108,30 +108,7 @@ impl GatewayApp {
             Ok(items) => {
                 let rows: Vec<String> = items
                     .iter()
-                    .map(|c| {
-                        format!(
-                            r#"{{"id":{},"proposal_id":{},"call_id":{},"thread_id":{},"phone_number":{},"contact_name":{},"objective":{},"opening_line":{},"opening_line_source":{},"driver_kind":{},"status":{},"end_reason":{},"summary":{},"dtmf_history":{},"human_takeover_used":{},"turn_count":{},"duration_ms":{},"created_at":{},"ended_at":{}}}"#,
-                            json_string(&c.id),
-                            json_string(&c.proposal_id),
-                            json_opt_string(c.call_id.as_deref()),
-                            json_opt_string(c.thread_id.as_deref()),
-                            json_string(&c.phone_number),
-                            json_string(&c.contact_name),
-                            json_string(&c.objective),
-                            json_string(&c.opening_line),
-                            json_string(&c.opening_line_source),
-                            json_string(&c.driver_kind),
-                            json_string(&c.status),
-                            json_string(&c.end_reason),
-                            json_string(&c.summary),
-                            json_string(&c.dtmf_history),
-                            c.human_takeover_used,
-                            c.turn_count,
-                            c.duration_ms,
-                            json_string(&c.created_at),
-                            json_opt_string(c.ended_at.as_deref()),
-                        )
-                    })
+                    .map(super::recording_http::format_call_item_json)
                     .collect();
                 HttpResponse::json(200, format!("[{}]", rows.join(",")))
             }

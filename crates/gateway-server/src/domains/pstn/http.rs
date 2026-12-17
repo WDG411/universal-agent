@@ -66,8 +66,31 @@ impl GatewayApp {
             ("POST", "/api/pstn/calls/dtmf") => self.handle_pstn_call_dtmf(req).await,
             ("POST", "/api/pstn/calls/whisper") => self.handle_pstn_call_whisper(req).await,
             ("POST", "/api/pstn/calls/hangup") => self.handle_pstn_call_hangup(req).await,
+            ("POST", "/api/pstn/internal/call-answered") => {
+                self.handle_pstn_internal_call_answered(req).await
+            }
             ("POST", "/api/pstn/internal/call-ended") => {
                 self.handle_pstn_internal_call_ended(req).await
+            }
+            ("GET", p) => {
+                if let Some(tid) = p.strip_prefix("/api/pstn/calls/by-thread/") {
+                    if !tid.is_empty() && !tid.contains('/') {
+                        return self.handle_pstn_call_by_thread(req, tid).await;
+                    }
+                }
+                if let Some(rest) = p.strip_prefix("/api/pstn/calls/") {
+                    if let Some(cid) = rest.strip_suffix("/recording") {
+                        if !cid.is_empty() && !cid.contains('/') {
+                            return self.handle_pstn_call_recording(req, cid).await;
+                        }
+                    }
+                    if let Some(cid) = rest.strip_suffix("/replay") {
+                        if !cid.is_empty() && !cid.contains('/') {
+                            return self.handle_pstn_call_replay(req, cid).await;
+                        }
+                    }
+                }
+                HttpResponse::error(404, "NOT_FOUND", "pstn route not found")
             }
             _ => HttpResponse::error(404, "NOT_FOUND", "pstn route not found"),
         }

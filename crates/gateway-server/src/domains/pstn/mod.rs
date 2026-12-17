@@ -9,5 +9,7 @@ pub mod http;
 pub mod persona_http;
 pub mod policy;
 pub mod prompt;
+pub mod recording_http;
+pub mod recording_store;
 pub mod store;
 pub mod summary;
