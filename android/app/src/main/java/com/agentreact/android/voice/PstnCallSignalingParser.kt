@@ -58,12 +58,31 @@ data class PstnCaptionLine(
     val speaker: PstnCaptionSpeaker = if (isAi) PstnCaptionSpeaker.AI else PstnCaptionSpeaker.REMOTE,
 )
 
+data class PstnSetupDraft(
+    val phoneNumber: String = "",
+    val contactName: String = "",
+    val objective: String = "",
+    val extraContext: String = "",
+    val customOpeningLine: String = "",
+    val proposalObjective: String = "",
+    val proposalOpeningLine: String = "",
+    val proposalExtraContext: String = "",
+) {
+    val hasContent: Boolean
+        get() = phoneNumber.isNotBlank() ||
+            contactName.isNotBlank() ||
+            objective.isNotBlank() ||
+            extraContext.isNotBlank() ||
+            customOpeningLine.isNotBlank()
+}
+
 data class PstnMonitorUiState(
     val featureSupported: Boolean = true,
     val showSetupSheet: Boolean = false,
     val prefillContactName: String = "",
     val prefillPhoneNumber: String = "",
     val prefillObjective: String = "",
+    val setupDraft: PstnSetupDraft = PstnSetupDraft(),
     val isLoadingStatus: Boolean = false,
     val isPairingBluetooth: Boolean = false,
     val bridgeAvailable: Boolean = false,

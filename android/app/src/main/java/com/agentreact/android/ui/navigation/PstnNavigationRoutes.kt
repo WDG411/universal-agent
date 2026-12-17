@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import com.agentreact.android.core.network.AppPreferences
+import com.agentreact.android.ui.theme.LocalAppFeedback
 import com.agentreact.android.ui.voice.PstnCallMonitorOverlay
 import com.agentreact.android.ui.voice.PstnCallSetupSheet
 
@@ -16,6 +17,7 @@ internal fun PstnSetupSheetRoute(
     val sessionState by viewModel.sessionCoordinator.state.collectAsState()
     val activeThreadId = viewModel.chatViewModel.state.value.activeThreadId
     val activeVoiceLabel = rememberActiveVoiceLabel(prefs, sessionState.voiceConfig)
+    val appFeedback = LocalAppFeedback.current
 
     PstnCallSetupSheet(
         uiState = pstnState,
@@ -46,10 +48,24 @@ internal fun PstnSetupSheetRoute(
                 preferredPersonaId = preferredPersonaId,
             )
         },
+        onUpdateDraft = viewModel.pstnCoordinator::updateSetupDraft,
+        onClearDraft = viewModel.pstnCoordinator::clearSetupDraft,
+        onClearFeedback = viewModel.pstnCoordinator::clearFeedbackMessages,
+        onClearError = viewModel.pstnCoordinator::clearError,
         onPrepareCall = viewModel.pstnCoordinator::prepareCall,
         onConfirmStartCall = viewModel.pstnCoordinator::confirmAndStartCall,
         onClearProposal = viewModel.pstnCoordinator::clearProposal,
-        onDismiss = viewModel.pstnCoordinator::closeSetupSheet,
+        onDismiss = {
+            val shouldNotifyDraft = pstnState.setupDraft.hasContent || pstnState.pendingProposal != null
+            viewModel.pstnCoordinator.closeSetupSheet(clearDraft = false)
+            if (shouldNotifyDraft) {
+                appFeedback?.showInfo(
+                    message = "已暂存代打草稿，下次打开可继续填写",
+                    actionLabel = "继续填写",
+                    onAction = { viewModel.pstnCoordinator.openSetupSheet() },
+                )
+            }
+        },
     )
 }
 
@@ -70,5 +86,6 @@ internal fun PstnMonitorOverlayRoute(
         onSendWhisper = viewModel.pstnCoordinator::sendWhisperHint,
         onHangUp = viewModel.pstnCoordinator::hangUpCall,
         onDismissEnded = viewModel.pstnCoordinator::dismissEndedOverlay,
+        onClearError = viewModel.pstnCoordinator::clearError,
     )
 }

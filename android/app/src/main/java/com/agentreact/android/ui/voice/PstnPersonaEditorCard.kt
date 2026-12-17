@@ -46,14 +46,6 @@ import com.agentreact.android.core.network.PstnPersona
 import com.agentreact.android.ui.theme.FlInnerShape
 import com.agentreact.android.ui.theme.FlPillShape
 
-private val STYLE_PRESETS = listOf(
-    "随和简洁",
-    "礼貌客气",
-    "干脆直接",
-    "熟人自然",
-    "商务正式",
-)
-
 @Composable
 internal fun PstnPersonaEditorCard(
     persona: PstnPersona,
@@ -263,7 +255,7 @@ internal fun PstnPersonaEditorCard(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            STYLE_PRESETS.forEach { preset ->
+                            PSTN_SPEAKING_STYLE_PRESETS.forEach { preset ->
                                 val selected = speakingStyle.trim() == preset
                                 FilterChip(
                                     selected = selected,
@@ -365,13 +357,6 @@ internal fun PstnPersonaEditorCard(
                         }
                     }
 
-                    if (!statusMessage.isNullOrBlank()) {
-                        Text(
-                            text = statusMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
                     Spacer(modifier = Modifier.height(2.dp))
                 }
             }

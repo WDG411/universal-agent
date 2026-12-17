@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,9 +17,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.ContactPhone
 import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -41,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.contacts.DeviceContactItem
@@ -48,16 +52,10 @@ import com.agentreact.android.core.contacts.DeviceContactsRepository
 import com.agentreact.android.core.network.PstnCallTemplate
 import com.agentreact.android.core.network.PstnContact
 import com.agentreact.android.core.network.PstnPersona
+import com.agentreact.android.ui.theme.FlFormSheet
 import com.agentreact.android.ui.theme.FlInnerShape
 import com.agentreact.android.ui.theme.FlPillShape
-
-private val PSTN_STYLE_PRESETS = listOf(
-    "随和简洁",
-    "礼貌客气",
-    "干脆直接",
-    "熟人自然",
-    "商务正式",
-)
+import com.agentreact.android.ui.voice.PSTN_SPEAKING_STYLE_PRESETS
 
 @Composable
 internal fun PstnPersonaEditDialog(
@@ -74,119 +72,114 @@ internal fun PstnPersonaEditDialog(
         isDefault: Boolean,
     ) -> Unit,
 ) {
-    var name by remember(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
-    var selfName by remember(editing?.id) { mutableStateOf(editing?.selfName.orEmpty()) }
-    var speakingStyle by remember(editing?.id) { mutableStateOf(editing?.speakingStyle.orEmpty()) }
-    var background by remember(editing?.id) { mutableStateOf(editing?.background.orEmpty()) }
-    var isDefault by remember(editing?.id) { mutableStateOf(editing?.isDefault ?: defaultWhenEmpty) }
+    val initialName = editing?.name.orEmpty()
+    val initialSelfName = editing?.selfName.orEmpty()
+    val initialStyle = editing?.speakingStyle.orEmpty()
+    val initialBg = editing?.background.orEmpty()
+    val initialDefault = editing?.isDefault ?: defaultWhenEmpty
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = if (editing == null) "新建分身档案" else "编辑分身档案",
-                fontWeight = FontWeight.SemiBold,
+    var name by remember(editing?.id) { mutableStateOf(initialName) }
+    var selfName by remember(editing?.id) { mutableStateOf(initialSelfName) }
+    var speakingStyle by remember(editing?.id) { mutableStateOf(initialStyle) }
+    var background by remember(editing?.id) { mutableStateOf(initialBg) }
+    var isDefault by remember(editing?.id) { mutableStateOf(initialDefault) }
+
+    val hasUnsavedChanges = name.trim() != initialName.trim() ||
+        selfName.trim() != initialSelfName.trim() ||
+        speakingStyle.trim() != initialStyle.trim() ||
+        background.trim() != initialBg.trim() ||
+        isDefault != initialDefault
+
+    FlFormSheet(
+        title = if (editing == null) "新建分身档案" else "编辑分身档案",
+        subtitle = "配置自称、说话风格与常用背景，通话时自动生效",
+        icon = Icons.Rounded.Person,
+        confirmLabel = if (editing == null) "创建分身" else "保存分身",
+        confirmEnabled = name.isNotBlank(),
+        busy = busy,
+        hasUnsavedChanges = hasUnsavedChanges,
+        onDismiss = onDismiss,
+        onConfirm = {
+            onSave(
+                editing?.id,
+                name.trim(),
+                selfName.trim(),
+                speakingStyle.trim(),
+                background.trim(),
+                isDefault,
             )
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("分身名称") },
-                    placeholder = { Text("例如：日常默认 / 商务正式 / 快递外卖") },
-                    singleLine = true,
-                    shape = FlInnerShape,
-                    modifier = Modifier.fillMaxWidth(),
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("分身名称（必填）") },
+            placeholder = { Text("例如：默认分身 / 商务分身 / 快递专用") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = selfName,
+            onValueChange = { selfName = it },
+            label = { Text("你的自称") },
+            placeholder = { Text("例如：王先生 / 祖耀 / 张经理") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = speakingStyle,
+            onValueChange = { speakingStyle = it },
+            label = { Text("说话风格") },
+            placeholder = { Text("例如：随和简洁、直接说重点") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            PSTN_SPEAKING_STYLE_PRESETS.forEach { preset ->
+                FilterChip(
+                    selected = speakingStyle.trim() == preset,
+                    onClick = { speakingStyle = preset },
+                    label = { Text(preset, style = MaterialTheme.typography.labelSmall) },
                 )
-                OutlinedTextField(
-                    value = selfName,
-                    onValueChange = { selfName = it },
-                    label = { Text("对外自称") },
-                    placeholder = { Text("例如：王先生 / 小王") },
-                    singleLine = true,
-                    shape = FlInnerShape,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = speakingStyle,
-                    onValueChange = { speakingStyle = it },
-                    label = { Text("说话风格") },
-                    placeholder = { Text("例如：随和简洁、少用客套话") },
-                    singleLine = true,
-                    shape = FlInnerShape,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PSTN_STYLE_PRESETS.forEach { preset ->
-                        FilterChip(
-                            selected = speakingStyle.trim() == preset,
-                            onClick = { speakingStyle = preset },
-                            label = { Text(preset, style = MaterialTheme.typography.labelSmall) },
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = background,
-                    onValueChange = { background = it },
-                    label = { Text("个人背景与常用事实") },
-                    placeholder = { Text("例如：常住地址、收件习惯、称呼忌讳等") },
-                    minLines = 2,
-                    maxLines = 5,
-                    shape = FlInnerShape,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { isDefault = !isDefault },
-                ) {
-                    Checkbox(
-                        checked = isDefault,
-                        onCheckedChange = { isDefault = it },
-                    )
-                    Text(
-                        text = "设为默认分身",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = !busy && name.isNotBlank(),
-                onClick = {
-                    onSave(
-                        editing?.id,
-                        name.trim(),
-                        selfName.trim(),
-                        speakingStyle.trim(),
-                        background.trim(),
-                        isDefault,
-                    )
-                },
-            ) {
-                Text("保存", fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
-            }
-        },
-    )
+        }
+        OutlinedTextField(
+            value = background,
+            onValueChange = { background = it },
+            label = { Text("常用背景信息（选填）") },
+            placeholder = { Text("例如：住址门牌、快递柜位置、预约偏好等") },
+            minLines = 2,
+            maxLines = 4,
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { isDefault = !isDefault },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(
+                checked = isDefault,
+                onCheckedChange = { isDefault = it },
+            )
+            Text(
+                text = "设为默认分身",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    }
 }
 
 @Composable
@@ -205,144 +198,121 @@ internal fun PstnContactEditDialog(
         preferredPersonaId: String?,
     ) -> Unit,
 ) {
-    var displayName by remember(editing?.id) { mutableStateOf(editing?.displayName.orEmpty()) }
-    var phoneNumber by remember(editing?.id) { mutableStateOf(editing?.phoneNumber.orEmpty()) }
-    var relationship by remember(editing?.id) { mutableStateOf(editing?.relationship.orEmpty()) }
-    var notes by remember(editing?.id) { mutableStateOf(editing?.notes.orEmpty()) }
-    var preferredPersonaId by remember(editing?.id) { mutableStateOf(editing?.preferredPersonaId) }
+    val initialDisplayName = editing?.displayName.orEmpty()
+    val initialPhone = editing?.phoneNumber.orEmpty()
+    val initialRelation = editing?.relationship.orEmpty()
+    val initialNotes = editing?.notes.orEmpty()
+    val initialPersonaId = editing?.preferredPersonaId
+
+    var displayName by remember(editing?.id) { mutableStateOf(initialDisplayName) }
+    var phoneNumber by remember(editing?.id) { mutableStateOf(initialPhone) }
+    var relationship by remember(editing?.id) { mutableStateOf(initialRelation) }
+    var notes by remember(editing?.id) { mutableStateOf(initialNotes) }
+    var preferredPersonaId by remember(editing?.id) { mutableStateOf(initialPersonaId) }
     var showDevicePicker by remember { mutableStateOf(false) }
 
     val cleanPhone = remember(phoneNumber) { DeviceContactsRepository.normalizePhoneForDial(phoneNumber) }
+    val hasUnsavedChanges = displayName.trim() != initialDisplayName.trim() ||
+        phoneNumber.trim() != initialPhone.trim() ||
+        relationship.trim() != initialRelation.trim() ||
+        notes.trim() != initialNotes.trim() ||
+        preferredPersonaId != initialPersonaId
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = if (editing == null) "新建常用联系人" else "编辑联系人备注",
-                fontWeight = FontWeight.SemiBold,
+    FlFormSheet(
+        title = if (editing == null) "新建常用联系人" else "编辑联系人备注",
+        subtitle = "在代打电话面板的通讯录中可直接选用并带入备注与分身",
+        icon = Icons.Rounded.ContactPhone,
+        confirmLabel = if (editing == null) "添加到通讯录" else "保存修改",
+        confirmEnabled = cleanPhone.isNotEmpty(),
+        busy = busy,
+        hasUnsavedChanges = hasUnsavedChanges,
+        onDismiss = onDismiss,
+        onConfirm = {
+            onSave(
+                editing?.id,
+                displayName.trim().ifBlank { cleanPhone },
+                cleanPhone,
+                relationship.trim(),
+                notes.trim(),
+                preferredPersonaId,
             )
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (editing == null) {
+            OutlinedButton(
+                onClick = { showDevicePicker = true },
+                shape = FlPillShape,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                if (editing == null) {
-                    OutlinedButton(
-                        onClick = { showDevicePicker = true },
-                        shape = FlPillShape,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Contacts,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("从手机通讯录选择导入")
-                    }
-                }
-                OutlinedTextField(
-                    value = displayName,
-                    onValueChange = { displayName = it },
-                    label = { Text("姓名 / 称呼") },
-                    placeholder = { Text("例如：顺丰张师傅 / 物业前台") },
-                    singleLine = true,
-                    shape = FlInnerShape,
-                    modifier = Modifier.fillMaxWidth(),
+                Icon(
+                    imageVector = Icons.Rounded.Contacts,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
                 )
-                OutlinedTextField(
-                    value = phoneNumber,
-                    onValueChange = { phoneNumber = it },
-                    label = { Text("电话号码") },
-                    placeholder = { Text("例如：13800138000") },
-                    singleLine = true,
-                    shape = FlInnerShape,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = relationship,
-                    onValueChange = { relationship = it },
-                    label = { Text("关系标签") },
-                    placeholder = { Text("例如：快递员 / 物业管家 / 客户经理") },
-                    singleLine = true,
-                    shape = FlInnerShape,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (personas.isNotEmpty()) {
-                    Text(
-                        text = "偏好分身（呼叫此人时自动选用）",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        FilterChip(
-                            selected = preferredPersonaId == null,
-                            onClick = { preferredPersonaId = null },
-                            label = { Text("跟随默认", style = MaterialTheme.typography.labelSmall) },
-                        )
-                        personas.forEach { persona ->
-                            val pid = persona.id
-                            if (!pid.isNullOrBlank()) {
-                                FilterChip(
-                                    selected = preferredPersonaId == pid,
-                                    onClick = { preferredPersonaId = pid },
-                                    label = { Text(persona.name.ifBlank { "未命名" }, style = MaterialTheme.typography.labelSmall) },
-                                )
-                            }
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("专属备注") },
-                    placeholder = { Text("例如：默认放门口鞋柜，无需二次确认") },
-                    minLines = 2,
-                    maxLines = 4,
-                    shape = FlInnerShape,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("从手机通讯录选择导入")
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = !busy && cleanPhone.length >= 3,
-                onClick = {
-                    onSave(
-                        editing?.id,
-                        displayName.trim().ifBlank { cleanPhone },
-                        cleanPhone,
-                        relationship.trim(),
-                        notes.trim(),
-                        preferredPersonaId,
-                    )
-                },
-            ) {
-                Text("保存", fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
-            }
-        },
-    )
+        }
+        OutlinedTextField(
+            value = displayName,
+            onValueChange = { displayName = it },
+            label = { Text("姓名 / 称呼") },
+            placeholder = { Text("例如：顺丰张师傅 / 物业前台") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = phoneNumber,
+            onValueChange = { phoneNumber = it },
+            label = { Text("电话号码（必填）") },
+            placeholder = { Text("例如：13800138000") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Phone,
+                imeAction = ImeAction.Next,
+            ),
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = relationship,
+            onValueChange = { relationship = it },
+            label = { Text("关系标签") },
+            placeholder = { Text("例如：快递员 / 物业管家 / 客户经理") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (personas.isNotEmpty()) {
+            PersonaChipSelector(
+                label = "偏好分身（呼叫此人时自动选用）",
+                unselectedLabel = "使用默认分身",
+                personas = personas,
+                selectedPersonaId = preferredPersonaId,
+                onSelect = { preferredPersonaId = it },
+            )
+        }
+        OutlinedTextField(
+            value = notes,
+            onValueChange = { notes = it },
+            label = { Text("专属备注（选填）") },
+            placeholder = { Text("例如：默认放门口鞋柜，无需电话二次确认") },
+            minLines = 2,
+            maxLines = 4,
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 
     if (showDevicePicker) {
         DeviceContactImportDialog(
             contactsRepository = contactsRepository,
-            onPick = { item ->
-                displayName = item.displayName
-                phoneNumber = item.phoneNumber
+            onPick = { picked ->
+                displayName = picked.displayName
+                phoneNumber = picked.phoneNumber
                 showDevicePicker = false
             },
             onDismiss = { showDevicePicker = false },
@@ -365,121 +335,131 @@ internal fun PstnTemplateEditDialog(
         personaId: String?,
     ) -> Unit,
 ) {
-    var title by remember(editing?.id) { mutableStateOf(editing?.title.orEmpty()) }
-    var objective by remember(editing?.id) { mutableStateOf(editing?.objectiveTemplate.orEmpty()) }
-    var openingLine by remember(editing?.id) { mutableStateOf(editing?.openingLineTemplate.orEmpty()) }
-    var extraContext by remember(editing?.id) { mutableStateOf(editing?.extraContext.orEmpty()) }
-    var personaId by remember(editing?.id) { mutableStateOf(editing?.personaId) }
+    val initialTitle = editing?.title.orEmpty()
+    val initialObjective = editing?.objectiveTemplate.orEmpty()
+    val initialOpening = editing?.openingLineTemplate.orEmpty()
+    val initialExtra = editing?.extraContext.orEmpty()
+    val initialPersonaId = editing?.personaId
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = if (editing == null) "新建场景模板" else "编辑场景模板",
-                fontWeight = FontWeight.SemiBold,
+    var title by remember(editing?.id) { mutableStateOf(initialTitle) }
+    var objective by remember(editing?.id) { mutableStateOf(initialObjective) }
+    var openingLine by remember(editing?.id) { mutableStateOf(initialOpening) }
+    var extraContext by remember(editing?.id) { mutableStateOf(initialExtra) }
+    var personaId by remember(editing?.id) { mutableStateOf(initialPersonaId) }
+
+    val hasUnsavedChanges = title.trim() != initialTitle.trim() ||
+        objective.trim() != initialObjective.trim() ||
+        openingLine.trim() != initialOpening.trim() ||
+        extraContext.trim() != initialExtra.trim() ||
+        personaId != initialPersonaId
+
+    FlFormSheet(
+        title = if (editing == null) "新建场景模板" else "编辑场景模板",
+        subtitle = "在代打电话面板一键套用目标、开场白与绑定分身",
+        icon = Icons.Rounded.BookmarkBorder,
+        confirmLabel = if (editing == null) "创建模板" else "保存模板",
+        confirmEnabled = title.isNotBlank() && objective.isNotBlank(),
+        busy = busy,
+        hasUnsavedChanges = hasUnsavedChanges,
+        onDismiss = onDismiss,
+        onConfirm = {
+            onSave(
+                editing?.id,
+                title.trim(),
+                objective.trim(),
+                openingLine.trim(),
+                extraContext.trim(),
+                personaId,
             )
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("模板名称") },
-                    placeholder = { Text("例如：顺丰放鞋柜 / 餐厅订座") },
-                    singleLine = true,
-                    shape = FlInnerShape,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = objective,
-                    onValueChange = { objective = it },
-                    label = { Text("通话目标（必填）") },
-                    placeholder = { Text("例如：告诉对方把快递直接放门口鞋柜，到了发短信") },
-                    minLines = 2,
-                    maxLines = 4,
-                    shape = FlInnerShape,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = openingLine,
-                    onValueChange = { openingLine = it },
-                    label = { Text("预设开场白（选填）") },
-                    placeholder = { Text("留空则拨打前由模型自动润色生成") },
-                    minLines = 1,
-                    maxLines = 3,
-                    shape = FlInnerShape,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = extraContext,
-                    onValueChange = { extraContext = it },
-                    label = { Text("补充说明（选填）") },
-                    placeholder = { Text("例如：家里没人，不要按门铃") },
-                    minLines = 1,
-                    maxLines = 3,
-                    shape = FlInnerShape,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (personas.isNotEmpty()) {
-                    Text(
-                        text = "绑定分身（套用模板时自动切换）",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        FilterChip(
-                            selected = personaId == null,
-                            onClick = { personaId = null },
-                            label = { Text("不指定", style = MaterialTheme.typography.labelSmall) },
-                        )
-                        personas.forEach { persona ->
-                            val pid = persona.id
-                            if (!pid.isNullOrBlank()) {
-                                FilterChip(
-                                    selected = personaId == pid,
-                                    onClick = { personaId = pid },
-                                    label = { Text(persona.name.ifBlank { "未命名" }, style = MaterialTheme.typography.labelSmall) },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = !busy && title.isNotBlank() && objective.isNotBlank(),
-                onClick = {
-                    onSave(
-                        editing?.id,
-                        title.trim(),
-                        objective.trim(),
-                        openingLine.trim(),
-                        extraContext.trim(),
-                        personaId,
-                    )
-                },
-            ) {
-                Text("保存", fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
-            }
-        },
+    ) {
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it },
+            label = { Text("模板名称（必填）") },
+            placeholder = { Text("例如：快递放鞋柜 / 餐厅订座") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = objective,
+            onValueChange = { objective = it },
+            label = { Text("沟通目标模板（必填）") },
+            placeholder = { Text("例如：告诉对方把包裹放门口鞋柜上，到了发条短信") },
+            minLines = 2,
+            maxLines = 4,
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = openingLine,
+            onValueChange = { openingLine = it },
+            label = { Text("默认开场白（选填）") },
+            placeholder = { Text("留空则由 AI 按分身语气生成") },
+            minLines = 1,
+            maxLines = 3,
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = extraContext,
+            onValueChange = { extraContext = it },
+            label = { Text("补充说明（选填）") },
+            placeholder = { Text("例如：家里没人，不要按门铃") },
+            minLines = 1,
+            maxLines = 3,
+            shape = FlInnerShape,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (personas.isNotEmpty()) {
+            PersonaChipSelector(
+                label = "绑定分身（套用模板时自动切换）",
+                unselectedLabel = "不指定",
+                personas = personas,
+                selectedPersonaId = personaId,
+                onSelect = { personaId = it },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PersonaChipSelector(
+    label: String,
+    unselectedLabel: String,
+    personas: List<PstnPersona>,
+    selectedPersonaId: String?,
+    onSelect: (String?) -> Unit,
+) {
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        FilterChip(
+            selected = selectedPersonaId == null,
+            onClick = { onSelect(null) },
+            label = { Text(unselectedLabel, style = MaterialTheme.typography.labelSmall) },
+        )
+        personas.forEach { persona ->
+            val pid = persona.id
+            if (!pid.isNullOrBlank()) {
+                FilterChip(
+                    selected = selectedPersonaId == pid,
+                    onClick = { onSelect(pid) },
+                    label = { Text(persona.name.ifBlank { "未命名" }, style = MaterialTheme.typography.labelSmall) },
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -541,10 +521,10 @@ internal fun DeviceContactImportDialog(
                     )
                     if (results.isEmpty()) {
                         Text(
-                            text = "未找到匹配的手机联系人",
+                            text = "未找到匹配的联系人",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 12.dp),
+                            modifier = Modifier.padding(vertical = 8.dp),
                         )
                     } else {
                         LazyColumn(
@@ -557,7 +537,7 @@ internal fun DeviceContactImportDialog(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable { onPick(item) }
-                                        .padding(vertical = 8.dp),
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
                                 ) {
                                     Text(
                                         text = item.displayName,
@@ -566,7 +546,6 @@ internal fun DeviceContactImportDialog(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = item.phoneNumber,
                                         style = MaterialTheme.typography.bodySmall,
@@ -582,7 +561,8 @@ internal fun DeviceContactImportDialog(
                 }
             }
         },
-        confirmButton = {
+        confirmButton = {},
+        dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("关闭")
             }

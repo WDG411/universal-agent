@@ -80,6 +80,10 @@ class VoicePreviewController(
         _state.update { it.copy(loadingVoiceId = null, playingVoiceId = null) }
     }
 
+    fun clearError() {
+        _state.update { it.copy(error = null) }
+    }
+
     fun release() {
         stop()
         previewPlayer.release()

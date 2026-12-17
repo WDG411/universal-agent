@@ -104,10 +104,12 @@ data class SettingsActions(
     val onEnsureCurrentUserLoaded: () -> Unit = {},
     val onRefreshVoiceConfig: () -> Unit = onRefreshAll,
     val onSaveServerUrl: (String) -> Unit,
+    val onClearStatusMessage: () -> Unit = {},
     val onLogout: () -> Unit,
     val onSelectVoice: (voiceId: String, isSystem: Boolean) -> Unit,
     val onPreviewVoice: (voiceId: String, isSystem: Boolean, customText: String?) -> Unit,
     val onStopPreview: () -> Unit,
+    val onClearPreviewError: () -> Unit = {},
     val onSelectSpeed: (Float) -> Unit,
     val onSelectThemeMode: (ThemeMode) -> Unit,
     val onToggleDynamicColor: (Boolean) -> Unit,
@@ -296,6 +298,7 @@ fun SettingsScreen(
                     knowledgeEnabled = uiState.knowledgeEnabled,
                     statusMessage = uiState.statusMessage,
                     onSaveServerUrl = actions.onSaveServerUrl,
+                    onClearStatusMessage = actions.onClearStatusMessage,
                 )
 
                 SettingsSubPage.MODELS -> ModelsScreen(
@@ -333,6 +336,7 @@ fun SettingsScreen(
                     onOpenVoicePicker = { activeSheet = VoicePickerSheet.SYSTEM_VOICE },
                     onPreviewVoice = actions.onPreviewVoice,
                     onStopPreview = actions.onStopPreview,
+                    onClearPreviewError = actions.onClearPreviewError,
                     onOpenModelsConfig = { navigateToSubPage(SettingsSubPage.MODELS) },
                 )
 

@@ -1,6 +1,7 @@
 package com.agentreact.android.voice
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -103,5 +104,16 @@ class PstnCallStateReducerTest {
         assertEquals(1, afterWhisper.ui.captions.size)
         assertEquals(PstnCaptionSpeaker.OWNER_WHISPER, afterWhisper.ui.captions.first().speaker)
         assertEquals("同意改七点（立即转达）", afterWhisper.ui.captions.first().text)
+    }
+
+    @Test
+    fun setupDraftReportsHasContentOnlyWhenAnyUserFieldIsNonBlank() {
+        assertFalse(PstnSetupDraft().hasContent)
+        assertFalse(PstnSetupDraft(phoneNumber = "   ", objective = "\t").hasContent)
+        assertTrue(PstnSetupDraft(phoneNumber = "13800138000").hasContent)
+        assertTrue(PstnSetupDraft(contactName = "张师傅").hasContent)
+        assertTrue(PstnSetupDraft(objective = "放门口鞋柜").hasContent)
+        assertTrue(PstnSetupDraft(extraContext = "别按门铃").hasContent)
+        assertTrue(PstnSetupDraft(customOpeningLine = "你好").hasContent)
     }
 }

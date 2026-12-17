@@ -1,12 +1,7 @@
 package com.agentreact.android.voice
 
-import com.agentreact.android.core.contacts.DeviceContactsRepository
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.PstnCallPrepareRequest
-import com.agentreact.android.core.network.PstnContactSaveRequest
-import com.agentreact.android.core.network.PstnPersona
-import com.agentreact.android.core.network.PstnPersonaSaveRequest
-import com.agentreact.android.core.network.PstnTemplateSaveRequest
 import com.agentreact.android.data.repository.PstnCallRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -14,7 +9,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,11 +18,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * AI 代打电话全生命周期协调器（仅管协程与网络副作用；纯状态归约委托给 [PstnCallStateReducer]）：
- * - 负责通道状态按需查询与蓝牙 60 秒自动确认配对倒计时；
- * - 负责多套分身、快捷场景模板、联系人专属备注与最近通话列表加载与保存；
- * - 负责外呼 HITL 确认单（`prepare` -> `start`）；
- * - 驱动三方 LiveKit 房间实时双端字幕、耳语提词、一键「我来接管 / 交回 AI」、DTMF 分机按键与挂断归档回调。
+ * AI 代打电话全生命周期协调器（仅编排通话与草稿状态）：
+ * - 个人资产 CRUD 委托给 [PstnAssetsController]；
+ * - 蓝牙 / 硬件通道状态与配对倒计时委托给 [PstnBridgeStatusController]；
+ * - 纯状态归约委托给 [PstnCallStateReducer]；
+ * - 自身专注草稿持久化、外呼 HITL 确认单（`prepare` -> `start`）与三方通话控制。
  */
 class PstnCallCoordinator(
     private val repository: PstnCallRepository,
@@ -42,20 +36,49 @@ class PstnCallCoordinator(
     val state: StateFlow<PstnMonitorUiState> = _state.asStateFlow()
 
     private var reducerState = PstnReducerState(ui = _state.value)
-    private var pairCountdownJob: Job? = null
     private var callTimerJob: Job? = null
+
+    private val assetsController = PstnAssetsController(
+        repository = repository,
+        scope = scope,
+        prefsProvider = prefsProvider,
+        currentState = { _state.value },
+        updateUi = ::updateUi,
+    )
+
+    private val bridgeController = PstnBridgeStatusController(
+        repository = repository,
+        scope = scope,
+        updateUi = ::updateUi,
+    )
 
     fun openSetupSheet(
         contactName: String = "",
         phoneNumber: String = "",
         objective: String = "",
     ) {
-        updateUi {
-            it.copy(
+        updateUi { cur ->
+            val hasExplicitPrefill = contactName.isNotBlank() ||
+                phoneNumber.isNotBlank() ||
+                objective.isNotBlank()
+            val nextDraft = if (hasExplicitPrefill) {
+                cur.setupDraft.copy(
+                    contactName = contactName.ifBlank { cur.setupDraft.contactName },
+                    phoneNumber = phoneNumber.ifBlank { cur.setupDraft.phoneNumber },
+                    objective = objective.ifBlank { cur.setupDraft.objective },
+                )
+            } else {
+                cur.setupDraft
+            }
+            val phoneChanged = phoneNumber.isNotBlank() &&
+                phoneNumber.trim() != cur.setupDraft.phoneNumber.trim()
+            cur.copy(
                 showSetupSheet = true,
-                prefillContactName = contactName,
-                prefillPhoneNumber = phoneNumber,
-                prefillObjective = objective,
+                prefillContactName = nextDraft.contactName,
+                prefillPhoneNumber = nextDraft.phoneNumber,
+                prefillObjective = nextDraft.objective,
+                setupDraft = nextDraft,
+                pendingProposal = if (phoneChanged) null else cur.pendingProposal,
                 personaStatusMessage = null,
                 assetStatusMessage = null,
                 error = null,
@@ -65,63 +88,55 @@ class PstnCallCoordinator(
         refreshAssets()
     }
 
-    fun refreshAssets() {
-        scope.launch {
-            updateUi { it.copy(isLoadingPersona = true) }
-            try {
-                val personasDeferred = async { runCatching { repository.listPersonas() }.getOrDefault(emptyList()) }
-                val templatesDeferred = async { runCatching { repository.listTemplates() }.getOrDefault(emptyList()) }
-                val contactsDeferred = async { runCatching { repository.listContacts() }.getOrDefault(emptyList()) }
-                val callsDeferred = async { runCatching { repository.listRecentCalls() }.getOrDefault(emptyList()) }
+    fun updateSetupDraft(transform: (PstnSetupDraft) -> PstnSetupDraft) {
+        updateUi { cur ->
+            val next = transform(cur.setupDraft)
+            cur.copy(
+                setupDraft = next,
+                prefillContactName = next.contactName,
+                prefillPhoneNumber = next.phoneNumber,
+                prefillObjective = next.objective,
+            )
+        }
+    }
 
-                val loadedPersonas = personasDeferred.await()
-                val personas = if (loadedPersonas.isNotEmpty()) {
-                    loadedPersonas
-                } else {
-                    val fallback = runCatching { repository.fetchPersona() }.getOrDefault(PstnPersona())
-                    if (fallback.id != null || fallback.selfName.isNotBlank() || fallback.background.isNotBlank()) {
-                        listOf(fallback)
-                    } else {
-                        emptyList()
-                    }
-                }
-                val templates = templatesDeferred.await()
-                val contacts = contactsDeferred.await()
-                val calls = callsDeferred.await()
+    fun clearSetupDraft() {
+        updateUi {
+            it.copy(
+                prefillContactName = "",
+                prefillPhoneNumber = "",
+                prefillObjective = "",
+                setupDraft = PstnSetupDraft(),
+                pendingProposal = null,
+                error = null,
+            )
+        }
+    }
 
-                updateUi { cur ->
-                    val activePersona = personas.firstOrNull { it.id != null && it.id == cur.selectedPersonaId }
-                        ?: personas.firstOrNull { it.isDefault }
-                        ?: personas.firstOrNull()
-                        ?: cur.persona
-                    cur.copy(
-                        isLoadingPersona = false,
-                        personas = personas,
-                        persona = activePersona,
-                        selectedPersonaId = activePersona.id,
-                        templates = templates,
-                        contacts = contacts,
-                        recentCalls = calls,
-                    )
-                }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (_: Exception) {
-                updateUi { it.copy(isLoadingPersona = false) }
+    fun closeSetupSheet(clearDraft: Boolean = false) {
+        updateUi { cur ->
+            if (clearDraft) {
+                cur.copy(
+                    showSetupSheet = false,
+                    prefillContactName = "",
+                    prefillPhoneNumber = "",
+                    prefillObjective = "",
+                    setupDraft = PstnSetupDraft(),
+                    pendingProposal = null,
+                    error = null,
+                )
+            } else {
+                cur.copy(
+                    showSetupSheet = false,
+                    error = null,
+                )
             }
         }
     }
 
-    fun selectPersona(personaId: String?) {
-        val target = _state.value.personas.firstOrNull { it.id == personaId } ?: return
-        updateUi {
-            it.copy(
-                persona = target,
-                selectedPersonaId = target.id,
-                personaStatusMessage = null,
-            )
-        }
-    }
+    fun refreshAssets() = assetsController.refreshAssets()
+
+    fun selectPersona(personaId: String?) = assetsController.selectPersona(personaId)
 
     fun savePersona(
         id: String?,
@@ -130,83 +145,9 @@ class PstnCallCoordinator(
         speakingStyle: String,
         background: String,
         isDefault: Boolean,
-    ) {
-        val prefs = prefsProvider()
-        val cur = _state.value.persona
-        scope.launch {
-            updateUi { it.copy(isSavingPersona = true, personaStatusMessage = null, error = null) }
-            try {
-                val saved = repository.savePersona(
-                    PstnPersonaSaveRequest(
-                        id = id?.takeIf { it.isNotBlank() },
-                        name = name.trim().ifBlank { "默认分身" },
-                        selfName = selfName.trim(),
-                        speakingStyle = speakingStyle.trim(),
-                        background = background.trim(),
-                        defaultVoiceId = prefs.selectedVoiceId.ifBlank { cur.defaultVoiceId },
-                        defaultSpeed = prefs.speechSpeed,
-                        isDefault = isDefault,
-                    ),
-                )
-                val updatedList = runCatching { repository.listPersonas() }
-                    .getOrDefault(
-                        _state.value.personas
-                            .filterNot { it.id != null && it.id == saved.id } + saved,
-                    )
-                updateUi {
-                    it.copy(
-                        isSavingPersona = false,
-                        persona = saved,
-                        personas = updatedList,
-                        selectedPersonaId = saved.id,
-                        personaStatusMessage = "分身「${saved.name}」已保存",
-                    )
-                }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Exception) {
-                updateUi {
-                    it.copy(
-                        isSavingPersona = false,
-                        error = err.message ?: "保存分身档案失败",
-                    )
-                }
-            }
-        }
-    }
+    ) = assetsController.savePersona(id, name, selfName, speakingStyle, background, isDefault)
 
-    fun deletePersona(id: String) {
-        if (id.isBlank()) return
-        scope.launch {
-            updateUi { it.copy(isSavingPersona = true, personaStatusMessage = null, error = null) }
-            try {
-                repository.deletePersona(id)
-                val remaining = runCatching { repository.listPersonas() }
-                    .getOrDefault(_state.value.personas.filterNot { it.id == id })
-                val nextActive = remaining.firstOrNull { it.isDefault }
-                    ?: remaining.firstOrNull()
-                    ?: PstnPersona()
-                updateUi {
-                    it.copy(
-                        isSavingPersona = false,
-                        personas = remaining,
-                        persona = nextActive,
-                        selectedPersonaId = nextActive.id,
-                        personaStatusMessage = "已删除分身档案",
-                    )
-                }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Exception) {
-                updateUi {
-                    it.copy(
-                        isSavingPersona = false,
-                        error = err.message ?: "删除分身档案失败",
-                    )
-                }
-            }
-        }
-    }
+    fun deletePersona(id: String) = assetsController.deletePersona(id)
 
     fun saveTemplate(
         title: String,
@@ -215,70 +156,16 @@ class PstnCallCoordinator(
         extraContext: String = "",
         personaId: String? = null,
         id: String? = null,
-    ) {
-        val cleanTitle = title.trim()
-        val cleanObj = objectiveTemplate.trim()
-        if (cleanTitle.isEmpty() || cleanObj.isEmpty()) return
-        scope.launch {
-            updateUi { it.copy(isSavingAsset = true, assetStatusMessage = null, error = null) }
-            try {
-                val saved = repository.saveTemplate(
-                    PstnTemplateSaveRequest(
-                        id = id?.takeIf { it.isNotBlank() },
-                        title = cleanTitle,
-                        objectiveTemplate = cleanObj,
-                        openingLineTemplate = openingLineTemplate.trim(),
-                        extraContext = extraContext.trim(),
-                        personaId = personaId?.takeIf { it.isNotBlank() },
-                    ),
-                )
-                val updated = runCatching { repository.listTemplates() }
-                    .getOrDefault((listOf(saved) + _state.value.templates).distinctBy { it.id })
-                updateUi {
-                    it.copy(
-                        isSavingAsset = false,
-                        templates = updated,
-                        assetStatusMessage = "已保存场景模板「${saved.title}」",
-                    )
-                }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Exception) {
-                updateUi {
-                    it.copy(
-                        isSavingAsset = false,
-                        error = err.message ?: "保存场景模板失败",
-                    )
-                }
-            }
-        }
-    }
+    ) = assetsController.saveTemplate(
+        title = title,
+        objectiveTemplate = objectiveTemplate,
+        openingLineTemplate = openingLineTemplate,
+        extraContext = extraContext,
+        personaId = personaId,
+        id = id,
+    )
 
-    fun deleteTemplate(id: String) {
-        if (id.isBlank()) return
-        scope.launch {
-            updateUi { it.copy(isSavingAsset = true, assetStatusMessage = null, error = null) }
-            try {
-                repository.deleteTemplate(id)
-                updateUi {
-                    it.copy(
-                        isSavingAsset = false,
-                        templates = it.templates.filterNot { t -> t.id == id },
-                        assetStatusMessage = "已删除模板",
-                    )
-                }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Exception) {
-                updateUi {
-                    it.copy(
-                        isSavingAsset = false,
-                        error = err.message ?: "删除模板失败",
-                    )
-                }
-            }
-        }
-    }
+    fun deleteTemplate(id: String) = assetsController.deleteTemplate(id)
 
     fun saveContactNote(
         displayName: String,
@@ -287,72 +174,20 @@ class PstnCallCoordinator(
         notes: String,
         preferredPersonaId: String? = null,
         id: String? = null,
-    ) {
-        val cleanPhone = DeviceContactsRepository.normalizePhoneForDial(phoneNumber)
-        val cleanName = displayName.trim().ifBlank { cleanPhone }
-        if (cleanPhone.isEmpty()) return
-        scope.launch {
-            updateUi { it.copy(isSavingAsset = true, assetStatusMessage = null, error = null) }
-            try {
-                val saved = repository.saveContact(
-                    PstnContactSaveRequest(
-                        id = id?.takeIf { it.isNotBlank() },
-                        displayName = cleanName,
-                        phoneNumber = cleanPhone,
-                        relationship = relationship.trim(),
-                        preferredPersonaId = preferredPersonaId?.takeIf { it.isNotBlank() },
-                        notes = notes.trim(),
-                    ),
-                )
-                val updated = runCatching { repository.listContacts() }
-                    .getOrDefault(
-                        listOf(saved) + _state.value.contacts.filterNot { it.phoneNumber == saved.phoneNumber },
-                    )
-                updateUi {
-                    it.copy(
-                        isSavingAsset = false,
-                        contacts = updated,
-                        assetStatusMessage = "已保存「${saved.displayName}」专属备注，呼叫时自动生效",
-                    )
-                }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Exception) {
-                updateUi {
-                    it.copy(
-                        isSavingAsset = false,
-                        error = err.message ?: "保存联系人备注失败",
-                    )
-                }
-            }
-        }
-    }
+    ) = assetsController.saveContactNote(
+        displayName = displayName,
+        phoneNumber = phoneNumber,
+        relationship = relationship,
+        notes = notes,
+        preferredPersonaId = preferredPersonaId,
+        id = id,
+    )
 
-    fun deleteContact(id: String) {
-        if (id.isBlank()) return
-        scope.launch {
-            updateUi { it.copy(isSavingAsset = true, assetStatusMessage = null, error = null) }
-            try {
-                repository.deleteContact(id)
-                updateUi {
-                    it.copy(
-                        isSavingAsset = false,
-                        contacts = it.contacts.filterNot { c -> c.id == id },
-                        assetStatusMessage = "已删除常用联系人",
-                    )
-                }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Exception) {
-                updateUi {
-                    it.copy(
-                        isSavingAsset = false,
-                        error = err.message ?: "删除联系人失败",
-                    )
-                }
-            }
-        }
-    }
+    fun deleteContact(id: String) = assetsController.deleteContact(id)
+
+    fun refreshBridgeStatus() = bridgeController.refreshBridgeStatus()
+
+    fun enableBluetoothPairing(durationSecs: Int = 60) = bridgeController.enableBluetoothPairing(durationSecs)
 
     fun clearFeedbackMessages() {
         updateUi {
@@ -364,71 +199,12 @@ class PstnCallCoordinator(
         }
     }
 
-    fun closeSetupSheet() {
-        updateUi {
-            it.copy(
-                showSetupSheet = false,
-                pendingProposal = null,
-                error = null,
-            )
-        }
-    }
-
     fun clearProposal() {
         updateUi { it.copy(pendingProposal = null, error = null) }
     }
 
     fun clearError() {
         updateUi { it.copy(error = null) }
-    }
-
-    fun refreshBridgeStatus() {
-        scope.launch {
-            updateUi { it.copy(isLoadingStatus = true) }
-            val resp = repository.fetchStatus()
-            updateUi {
-                it.copy(
-                    isLoadingStatus = false,
-                    featureSupported = resp.featureSupported,
-                    bridgeAvailable = resp.available,
-                    driverStatus = resp.driver,
-                    statusDetail = resp.driver?.detail
-                        ?: resp.detail
-                        ?: if (resp.available) "电话网关已就绪" else "电话网关暂不可达",
-                )
-            }
-            val rem = resp.driver?.pairableRemainingSecs ?: 0
-            if (rem > 0) {
-                startLocalPairCountdown(rem)
-            }
-        }
-    }
-
-    fun enableBluetoothPairing(durationSecs: Int = 60) {
-        scope.launch {
-            updateUi { it.copy(isPairingBluetooth = true, error = null) }
-            try {
-                val status = repository.setBluetoothPairable(enabled = true, durationSecs = durationSecs)
-                updateUi {
-                    it.copy(
-                        isPairingBluetooth = false,
-                        bridgeAvailable = true,
-                        driverStatus = status,
-                        statusDetail = status.detail,
-                    )
-                }
-                startLocalPairCountdown(status.pairableRemainingSecs.takeIf { s -> s > 0 } ?: durationSecs)
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Exception) {
-                updateUi {
-                    it.copy(
-                        isPairingBluetooth = false,
-                        error = err.message ?: "开启蓝牙配对失败",
-                    )
-                }
-            }
-        }
     }
 
     fun prepareCall(
@@ -463,6 +239,11 @@ class PstnCallCoordinator(
                     it.copy(
                         isPreparing = false,
                         pendingProposal = proposal,
+                        setupDraft = it.setupDraft.copy(
+                            proposalObjective = proposal.objective,
+                            proposalOpeningLine = proposal.openingLine,
+                            proposalExtraContext = proposal.extraContext,
+                        ),
                         error = null,
                     )
                 }
@@ -498,6 +279,10 @@ class PstnCallCoordinator(
                     ui = _state.value.copy(
                         isStartingCall = false,
                         showSetupSheet = false,
+                        prefillContactName = "",
+                        prefillPhoneNumber = "",
+                        prefillObjective = "",
+                        setupDraft = PstnSetupDraft(),
                         pendingProposal = null,
                         activeCallId = started.callId,
                         activeThreadId = started.threadId,
@@ -674,31 +459,6 @@ class PstnCallCoordinator(
         }
     }
 
-    private fun startLocalPairCountdown(initialSecs: Int) {
-        pairCountdownJob?.cancel()
-        pairCountdownJob = scope.launch {
-            var rem = initialSecs
-            while (rem > 0) {
-                delay(1000L)
-                rem -= 1
-                updateUi { cur ->
-                    val prevDrv = cur.driverStatus
-                    if (prevDrv == null || prevDrv.ready) {
-                        cur
-                    } else {
-                        cur.copy(
-                            driverStatus = prevDrv.copy(
-                                pairable = rem > 0,
-                                pairableRemainingSecs = rem,
-                            ),
-                        )
-                    }
-                }
-            }
-            refreshBridgeStatus()
-        }
-    }
-
     private fun finishCallOverlay(threadId: String?, finalPhase: String, reason: String) {
         callTimerJob?.cancel()
         observerTransport.close()
@@ -716,7 +476,7 @@ class PstnCallCoordinator(
     }
 
     fun release() {
-        pairCountdownJob?.cancel()
+        bridgeController.cancel()
         callTimerJob?.cancel()
         observerTransport.close()
         scope.cancel()

@@ -37,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +54,7 @@ import com.agentreact.android.core.network.VoiceModelOption
 import com.agentreact.android.core.network.VoiceProfile
 import com.agentreact.android.ui.theme.AppMonoTypography
 import com.agentreact.android.ui.theme.FlPickerField
+import com.agentreact.android.ui.theme.LocalAppFeedback
 
 private const val DEFAULT_PREVIEW_SENTENCE =
     "你好，我是你的智能助手，现在正在为你播报这段自定义试听内容。"
@@ -73,7 +75,16 @@ internal fun SettingsVoiceSubPage(
     onPreviewVoice: (voiceId: String, isSystem: Boolean, customText: String?) -> Unit,
     onStopPreview: () -> Unit,
     onOpenModelsConfig: () -> Unit,
+    onClearPreviewError: () -> Unit = {},
 ) {
+    val appFeedback = LocalAppFeedback.current
+    LaunchedEffect(preview.error, appFeedback) {
+        val err = preview.error?.trim()
+        if (!err.isNullOrEmpty() && appFeedback != null) {
+            appFeedback.showError(err)
+            onClearPreviewError()
+        }
+    }
     var draftSpeechSpeed by remember(prefs.speechSpeed) {
         mutableFloatStateOf(prefs.speechSpeed)
     }
@@ -160,7 +171,7 @@ internal fun SettingsVoiceSubPage(
                         onOpenModelsConfig = onOpenModelsConfig,
                     )
 
-                    if (!preview.error.isNullOrBlank()) {
+                    if (appFeedback == null && !preview.error.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.errorContainer,

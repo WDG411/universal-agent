@@ -66,6 +66,7 @@ import com.agentreact.android.ui.console.tabs.RolesTab
 import com.agentreact.android.ui.console.tabs.TtsTab
 import com.agentreact.android.ui.console.tabs.UsersTab
 import com.agentreact.android.ui.theme.FeedbackBanners
+import com.agentreact.android.ui.theme.FlConfirmDialog
 import com.agentreact.android.ui.theme.FlEmptyState
 import com.agentreact.android.ui.theme.FlPillTabRow
 import com.agentreact.android.ui.theme.LocalOnToggleTheme
@@ -325,16 +326,13 @@ private fun ConsoleDialogHost(
             onSave = onUpdateUser,
         )
 
-        is ConsoleDialogState.DeleteUser -> AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text("删除用户") },
-            text = { Text("确认删除用户「${dialog.user.username}」？此操作不可撤销") },
-            confirmButton = {
-                TextButton(onClick = { onDeleteUser(dialog.user) }) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        is ConsoleDialogState.DeleteUser -> FlConfirmDialog(
+            title = "删除用户",
+            message = "确认删除用户「${dialog.user.username}」？此操作不可撤销。",
+            confirmLabel = "删除",
+            destructive = true,
+            onDismiss = onDismiss,
+            onConfirm = { onDeleteUser(dialog.user) },
         )
 
         ConsoleDialogState.CreateRole,
@@ -346,16 +344,13 @@ private fun ConsoleDialogHost(
             onSave = onSaveRole,
         )
 
-        is ConsoleDialogState.DeleteRole -> AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text("删除角色") },
-            text = { Text("确认删除角色「${dialog.role.name}」(${dialog.role.code})？") },
-            confirmButton = {
-                TextButton(onClick = { onDeleteRole(dialog.role) }) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        is ConsoleDialogState.DeleteRole -> FlConfirmDialog(
+            title = "删除角色",
+            message = "确认删除角色「${dialog.role.name}」(${dialog.role.code})？",
+            confirmLabel = "删除",
+            destructive = true,
+            onDismiss = onDismiss,
+            onConfirm = { onDeleteRole(dialog.role) },
         )
 
         ConsoleDialogState.CreateMail,
@@ -390,16 +385,13 @@ private fun ConsoleDialogHost(
             )
         }
 
-        is ConsoleDialogState.DeleteMail -> AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text("删除发信账号") },
-            text = { Text("确认删除发信账号「${dialog.account.name}」？") },
-            confirmButton = {
-                TextButton(onClick = { onDeleteMail(dialog.account) }) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        is ConsoleDialogState.DeleteMail -> FlConfirmDialog(
+            title = "删除发信账号",
+            message = "确认删除发信账号「${dialog.account.name}」？",
+            confirmLabel = "删除",
+            destructive = true,
+            onDismiss = onDismiss,
+            onConfirm = { onDeleteMail(dialog.account) },
         )
 
         ConsoleDialogState.CreateAnnouncement,
@@ -461,16 +453,13 @@ private fun ConsoleDialogHost(
             )
         }
 
-        is ConsoleDialogState.DeleteAnnouncement -> AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text("删除公告") },
-            text = { Text("确认删除公告「${dialog.announcement.title}」？") },
-            confirmButton = {
-                TextButton(onClick = { onDeleteAnnouncement(dialog.announcement) }) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        is ConsoleDialogState.DeleteAnnouncement -> FlConfirmDialog(
+            title = "删除公告",
+            message = "确认删除公告「${dialog.announcement.title}」？",
+            confirmLabel = "删除",
+            destructive = true,
+            onDismiss = onDismiss,
+            onConfirm = { onDeleteAnnouncement(dialog.announcement) },
         )
     }
 }

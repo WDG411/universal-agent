@@ -91,7 +91,7 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
         onSessionCleared = {
             voicePreviewController.stop()
             callController.hangUp()
-            pstnCoordinator.closeSetupSheet()
+            pstnCoordinator.closeSetupSheet(clearDraft = true)
             updateCoordinator.cancelAll()
             chatViewModel.clearAll()
             knowledgeViewModel.clearAll()

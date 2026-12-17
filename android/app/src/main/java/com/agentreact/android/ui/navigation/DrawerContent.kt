@@ -66,6 +66,7 @@ fun DrawerContent(
     username: String,
     activePage: WorkspacePage,
     knowledgeEnabled: Boolean = true,
+    hasPstnDraft: Boolean = false,
     threads: List<ChatThreadItem>,
     activeThreadId: String?,
     onCloseDrawer: () -> Unit = {},
@@ -216,7 +217,10 @@ fun DrawerContent(
             ) {
                 Icon(Icons.Rounded.PhoneForwarded, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("代打电话", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = if (hasPstnDraft) "代打电话 · 草稿" else "代打电话",
+                    style = MaterialTheme.typography.labelLarge,
+                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))

@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.agentreact.android.ui.theme.FlInnerShape
 import com.agentreact.android.ui.theme.FlPillShape
 import com.agentreact.android.ui.theme.FlStatusPill
+import com.agentreact.android.ui.theme.LocalAppFeedback
 import com.agentreact.android.voice.PstnCaptionLine
 import com.agentreact.android.voice.PstnCaptionSpeaker
 import com.agentreact.android.voice.PstnMonitorUiState
@@ -67,11 +68,21 @@ fun PstnCallMonitorOverlay(
     onSendWhisper: (text: String, speakNow: Boolean) -> Unit,
     onHangUp: () -> Unit,
     onDismissEnded: () -> Unit,
+    onClearError: () -> Unit = {},
 ) {
+    val appFeedback = LocalAppFeedback.current
     var showKeypad by remember { mutableStateOf(false) }
     var whisperText by remember { mutableStateOf("") }
     var whisperSpeakNow by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    LaunchedEffect(uiState.error, appFeedback) {
+        val err = uiState.error?.trim()
+        if (!err.isNullOrEmpty() && appFeedback != null) {
+            appFeedback.showError(err)
+            onClearError()
+        }
+    }
 
     LaunchedEffect(uiState.captions.size, uiState.captions.lastOrNull()?.text?.length) {
         if (uiState.captions.isNotEmpty()) {
@@ -280,7 +291,7 @@ fun PstnCallMonitorOverlay(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                if (!uiState.error.isNullOrBlank()) {
+                if (appFeedback == null && !uiState.error.isNullOrBlank()) {
                     Surface(
                         shape = FlInnerShape,
                         color = MaterialTheme.colorScheme.errorContainer,

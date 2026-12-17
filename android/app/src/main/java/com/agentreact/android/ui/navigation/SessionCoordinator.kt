@@ -338,6 +338,10 @@ class SessionCoordinator(
         }
     }
 
+    fun clearSettingsStatus() {
+        _state.update { it.copy(settingsStatus = null) }
+    }
+
     private suspend fun clearSessionInternal(loginError: String?, notifyServerLogout: Boolean) {
         fetchMeJob?.cancel()
         fetchMeJob = null

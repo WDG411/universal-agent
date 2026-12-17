@@ -40,6 +40,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +59,7 @@ import com.agentreact.android.core.update.UpdateState
 import com.agentreact.android.ui.theme.ACCENT_PALETTE_OPTIONS
 import com.agentreact.android.ui.theme.FlSettingRow
 import com.agentreact.android.ui.theme.FlTonalCard
+import com.agentreact.android.ui.theme.LocalAppFeedback
 import java.io.File
 
 @Composable
@@ -66,6 +68,7 @@ internal fun SettingsAccountSubPage(
     knowledgeEnabled: Boolean = true,
     statusMessage: String?,
     onSaveServerUrl: (String) -> Unit,
+    onClearStatusMessage: () -> Unit = {},
 ) {
     var serverDraft by remember(prefs.serverUrl) { mutableStateOf(prefs.serverUrl) }
     var editingServer by remember { mutableStateOf(false) }
@@ -119,7 +122,15 @@ internal fun SettingsAccountSubPage(
                         }
                     }
                 }
-                if (!statusMessage.isNullOrBlank()) {
+                val appFeedback = LocalAppFeedback.current
+                LaunchedEffect(statusMessage, appFeedback) {
+                    val msg = statusMessage?.trim()
+                    if (!msg.isNullOrEmpty() && appFeedback != null) {
+                        appFeedback.showSuccess(msg)
+                        onClearStatusMessage()
+                    }
+                }
+                if (appFeedback == null && !statusMessage.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = statusMessage,

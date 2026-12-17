@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BookmarkBorder
@@ -22,15 +21,12 @@ import androidx.compose.material.icons.rounded.ContactPhone
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -47,9 +43,11 @@ import com.agentreact.android.core.network.PstnCallTemplate
 import com.agentreact.android.core.network.PstnContact
 import com.agentreact.android.core.network.PstnPersona
 import com.agentreact.android.ui.theme.FeedbackBanners
+import com.agentreact.android.ui.theme.FlConfirmDialog
 import com.agentreact.android.ui.theme.FlEmptyState
 import com.agentreact.android.ui.theme.FlPillShape
 import com.agentreact.android.ui.theme.FlSectionHeader
+import com.agentreact.android.ui.theme.FlTagPill
 import com.agentreact.android.ui.theme.FlTonalCard
 import com.agentreact.android.ui.theme.SegmentedPillTabs
 import com.agentreact.android.voice.PstnCallCoordinator
@@ -154,9 +152,11 @@ internal fun SettingsPstnSubPage(
             },
         )
 
-        is SettingsPstnDialogState.DeletePersona -> ConfirmDeleteAssetDialog(
+        is SettingsPstnDialogState.DeletePersona -> FlConfirmDialog(
             title = "删除分身档案",
             message = "确认删除分身「${activeDialog.persona.name.ifBlank { "未命名分身" }}」？已绑定的联系人或模板将自动回退到默认分身。",
+            confirmLabel = "删除",
+            destructive = true,
             onDismiss = { dialog = SettingsPstnDialogState.None },
             onConfirm = {
                 activeDialog.persona.id?.let(pstnCoordinator::deletePersona)
@@ -183,9 +183,11 @@ internal fun SettingsPstnSubPage(
             },
         )
 
-        is SettingsPstnDialogState.DeleteContact -> ConfirmDeleteAssetDialog(
+        is SettingsPstnDialogState.DeleteContact -> FlConfirmDialog(
             title = "删除常用联系人",
             message = "确认删除「${activeDialog.contact.displayName}（${activeDialog.contact.phoneNumber}）」的专属备注记录？此操作不会修改手机系统通讯录。",
+            confirmLabel = "删除",
+            destructive = true,
             onDismiss = { dialog = SettingsPstnDialogState.None },
             onConfirm = {
                 pstnCoordinator.deleteContact(activeDialog.contact.id)
@@ -211,9 +213,11 @@ internal fun SettingsPstnSubPage(
             },
         )
 
-        is SettingsPstnDialogState.DeleteTemplate -> ConfirmDeleteAssetDialog(
+        is SettingsPstnDialogState.DeleteTemplate -> FlConfirmDialog(
             title = "删除场景模板",
             message = "确认删除场景模板「${activeDialog.template.title}」？",
+            confirmLabel = "删除",
+            destructive = true,
             onDismiss = { dialog = SettingsPstnDialogState.None },
             onConfirm = {
                 pstnCoordinator.deleteTemplate(activeDialog.template.id)
@@ -280,7 +284,7 @@ private fun PstnPersonasManageTab(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (persona.isDefault) {
-                                AssetTagPill(text = "默认", highlight = true)
+                                FlTagPill(text = "默认", highlight = true)
                             }
                         }
                         val meta = listOfNotNull(
@@ -386,7 +390,7 @@ private fun PstnContactsManageTab(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (contact.relationship.isNotBlank()) {
-                                AssetTagPill(text = contact.relationship, highlight = false)
+                                FlTagPill(text = contact.relationship, highlight = false)
                             }
                         }
                         Spacer(modifier = Modifier.height(3.dp))
@@ -491,7 +495,7 @@ private fun PstnTemplatesManageTab(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (boundPersona != null) {
-                                AssetTagPill(text = boundPersona.name, highlight = false)
+                                FlTagPill(text = boundPersona.name, highlight = false)
                             }
                         }
                         Spacer(modifier = Modifier.height(3.dp))
@@ -558,54 +562,4 @@ private fun AddAssetPillButton(
         Spacer(modifier = Modifier.width(4.dp))
         Text(label, style = MaterialTheme.typography.labelMedium)
     }
-}
-
-@Composable
-private fun AssetTagPill(
-    text: String,
-    highlight: Boolean,
-) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = if (highlight) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.secondaryContainer
-        },
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (highlight) {
-                MaterialTheme.colorScheme.onPrimaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSecondaryContainer
-            },
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-        )
-    }
-}
-
-@Composable
-private fun ConfirmDeleteAssetDialog(
-    title: String,
-    message: String,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title, fontWeight = FontWeight.SemiBold) },
-        text = { Text(message) },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text("删除", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
-            }
-        },
-    )
 }

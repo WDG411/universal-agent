@@ -634,18 +634,12 @@ class LiveKitVoiceTransport(
         remoteAudioVolume = 1.0f
     }
 
-    override fun close() {
-        closeInternal()
-    }
+    override fun close() = closeInternal()
 
     override fun release() {
         closeInternal()
         scope.cancel()
         val pending = synchronized(lifecycleLock) { pendingCleanupJob.get() }
-        if (pending == null || pending.isCompleted) {
-            cleanupScope.cancel()
-        } else {
-            pending.invokeOnCompletion { cleanupScope.cancel() }
-        }
+        if (pending == null || pending.isCompleted) cleanupScope.cancel() else pending.invokeOnCompletion { cleanupScope.cancel() }
     }
 }
