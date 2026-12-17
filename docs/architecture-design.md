@@ -117,14 +117,14 @@ flowchart TB
 | **Caddy** | `:443`（公网 HTTPS）<br/>`10.77.44.3:19000`（WireGuard 内网） | 宿主机 `systemd (system)`：`caddy.service` | 唯一公网 TLS 入口；直出 `/srv/agent-react-web`；反代 `/api/*` 与 `/health*` 至 `:18000`、`/livekit/*` 至 `:7880`；内网 `:19000` 转发 Android Webhook 至 `:18000` 及部署 Hook 至 `:19100`/`:19101`。 |
 | **gateway-server** | `127.0.0.1:18000` | 宿主机 `systemd (--user)`：`agent-react-gateway.service` | Rust 控制面网关、SSE 推送、Outbox Relay 与后台 MQ Worker；启动前执行 `--check-config`，`MemoryMax=1536M`，不绑定 `voice-media`。 |
 | **voice-media** | `127.0.0.1:18201` | 宿主机 `systemd (--user)`：`agent-react-voice-media.service` | Rust 实时语音媒体引擎（LiveKit WebRTC / Silero VAD v5 / 后台流式 Paraformer / SenseVoiceSmall / 两阶段打断 / 持久 HTTP/2 直连 LLM / PSTN 外呼门控）；启动前执行 `--check`，`MemoryMax=3G`，依赖 `livekit`、`turn-detector` 与 `cosyvoice-tts`。 |
-| **pstn-bridge** | `127.0.0.1:18203` | 宿主机 `systemd (--user)`：`agent-react-pstn-bridge.service` | Rust PSTN 代打电话三方房间桥接网关（BlueZ HFP-HF / Mock 驱动、WebRTC AEC3/NS/HPF/AGC 与重采样、未接通静音门控）；启动前执行 `--check`，`MemoryMax=256M`。 |
+| **pstn-bridge** | `127.0.0.1:18203` | 宿主机 `systemd (--user)`：`agent-react-pstn-bridge.service` | Rust PSTN 代打电话三方房间桥接网关（BlueZ HFP-HF / Mock 驱动、WebRTC AEC3/NS/HPF/AGC 与重采样、未接通静音门控、接通后 16kHz 单声道录音旁路）；启动前执行 `--check`，`MemoryMax=256M`。 |
 | **agent-turn-detector** | `127.0.0.1:18202` | 宿主机 `systemd (--user)`：`agent-turn-detector.service` | 纯 CPU ONNX 双信号神经判停服务（Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl，`MemoryMax=1536M`），提供 `POST /v1/turn-predict`（160ms 超时自动回退启发式）。 |
 | **LiveKit SFU** | `127.0.0.1:7880`（HTTP/WS）<br/>`7881`（RTC TCP）<br/>`50000-50100/udp`（RTC UDP） | 宿主机 `systemd (--user)`：`agent-react-livekit.service`（经 `start-livekit`） | 生产优先运行官方静态二进制 `livekit-server`（宿主机网络，`livekit.yaml` 禁用 IPv4 STUN）；下载失败时自动回退至锁定版本 Podman 容器。本地开发亦可通过 `deploy/docker-compose.yml` 容器启动（`7880/7881/7882`）。 |
 | **本地 GPU TTS 网关** | `127.0.0.1:19880` | 宿主机 `systemd (--user)`：`cosyvoice-tts.service` | 多引擎流式 TTS 网关（`MemoryMax=8G`，默认 `Qwen3-TTS` 原生双工流，控制台支持热切 `CosyVoice3` / `CosyVoice2`），提供 `GET /health`、`POST /tts`（试听/预热）与 `WS /ws/tts`（双向流 24kHz mono s16le PCM），含 3 个本地克隆音色并叠加 3 个 Edge-TTS 音色。 |
 | **PostgreSQL 16** | `127.0.0.1:5432` | Podman 容器：`agent-react-postgres`（由 `agent-react-infra.service` 编排） | 主关系数据库（7 Schema / 38 表，含 5 张 PSTN 表），每日由宿主机 `agent-pg-backup.timer` 逻辑备份。 |
 | **Redis 7** | `127.0.0.1:6379` | Podman 容器：`agent-react-redis`（`agent-react-infra.service`） | 开启 AOF；统一承载 Redis Streams（`Last-Event-ID` 断线续传）、邮箱验证码/限流与热缓存。 |
-| **RabbitMQ 3** | `127.0.0.1:5672`（AMQP）<br/>`127.0.0.1:15672`（管理 UI） | Podman 容器：`agent-react-rabbitmq`（`agent-react-infra.service`） | 异步任务队列（`q.resource.cleanup`、`q.knowledge.ingest`、`q.chat.compliance`、`q.memory.extract`）+ 三级延迟重试 + DLQ。 |
-| **MinIO** | `127.0.0.1:9000`（S3 API）<br/>`127.0.0.1:9001`（Console） | Podman 容器：`agent-react-minio`（`agent-react-infra.service`） | 原始知识库文档、解析断点、克隆音色参考音频与预编码声纹特征对象存储。 |
+| **RabbitMQ 3** | `127.0.0.1:5672`（AMQP）<br/>`127.0.0.1:15672`（管理 UI） | Podman 容器：`agent-react-rabbitmq`（`agent-react-infra.service`） | 6 条异步业务队列（`q.resource.cleanup`、`q.knowledge.ingest`、`q.chat.compliance`、`q.memory.extract`、`q.mail.send`、`q.pstn.recording`）+ 三级延迟重试 + `q.dead_letter`。 |
+| **MinIO** | `127.0.0.1:9000`（S3 API）<br/>`127.0.0.1:9001`（Console） | Podman 容器：`agent-react-minio`（`agent-react-infra.service`） | 原始知识库文档、解析断点、克隆音色参考音频、预编码声纹特征与 PSTN 通话录音 M4A 对象存储。 |
 | **Milvus Standalone** | `127.0.0.1:19530`（gRPC）<br/>`127.0.0.1:9091`（HTTP/Health） | Podman 容器：`agent-react-milvus`（`agent-react-infra.service`） | 仅服务文字聊天混合检索（稠密+稀疏）与长期记忆；生产经 `compose.override.yml` 启用 `ETCD_USE_EMBED=true` 与 `COMMON_STORAGETYPE=local`（本地开发 compose 默认配独立 `etcd` 容器）。 |
 | **已退役旧服务** | — | 已禁用/退役 | `agent-react-web.service`（旧 nginx 容器）、`agent-react-api.service` / `agent-react-worker.service`（旧 Python 服务）不再承载生产流量。 |
 
@@ -271,7 +271,7 @@ frontend/src/
 | `memory` | 2 | 长期记忆条目与提炼作业（仅用于文字聊天，严禁进入语音链路） |
 | **合计** | **38** | — |
 
-### 6.2 33 表唯一写入所有权与只读消费矩阵
+### 6.2 38 表唯一写入所有权与只读消费矩阵
 
 | # | Schema.Table | 唯一写模块 (Owner) | 允许只读模块 (Read-Only) | 核心用途与关键约束 |
 | :-: | :--- | :--- | :--- | :--- |
@@ -291,7 +291,7 @@ frontend/src/
 | 11 | `conversation.messages` | `runs`（创建消息与合规 CAS；删除随线程由 `conversations` 协调） | `conversations`、`ai-runtime`（记忆提炼/合规） | 明文消息与思考链、`seq` 序号、`metadata` JSONB 及异步合规状态字段。 |
 | 12 | `conversation.tool_calls` | `runs` | `conversations` | 工具调用入参、结果、状态与耗时。 |
 | 13 | `conversation.hitl_requests` | `runs` | `conversations` | HITL 审批/参数编辑/用户输入挂起请求与决策审计。 |
-| 13a | `conversation.pstn_calls` | `pstn` | `conversations`、`console`（统计） | PSTN 外呼全生命周期主表（确认单草稿、拨号、Prompt 快照、接通时长、结束原因与总结）。 |
+| 13a | `conversation.pstn_calls` | `pstn` | `conversations`、`console`（统计） | PSTN 外呼全生命周期主表（确认单草稿、拨号、Prompt 快照、接通时长、结束原因、总结与录音元数据 `recording_*`）。 |
 | 13b | `conversation.pstn_call_events` | `pstn` | `conversations` | PSTN 通话过程时间线（对方 ASR、AI 发言、`whisper_hint` 提词、DTMF 与接管状态流转）。 |
 | 14 | `model_catalog.platforms` | `models` | `runs`、`knowledge`、`voice` | 用户自建平台连接与 SEC-01 `api_key_ciphertext`。 |
 | 15 | `model_catalog.models` | `models` | `runs`、`knowledge`、`voice`、`console` | 用户模型目录（`chat/embedding/rerank/asr/tts/vision`）、参数与免费额度追踪。 |

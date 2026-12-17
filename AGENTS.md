@@ -16,7 +16,7 @@ agent-react/
 │   ├── gateway-server/  # Rust 控制面网关（:18000，MemoryMax=1536M），按 core/、infra/、domains/{auth,chat,console,knowledge,models,pstn,updates,voice}/、server/ 四层分域组织
 │   ├── ai-runtime/      # Rust 共享核心库：对话路由状态图（graph/）与上下文预算裁剪（context.rs）
 │   ├── voice-media/     # Rust 独立 LiveKit WebRTC 语音媒体引擎（:18201，MemoryMax=3G）：rtc/* + SignalingBus、Silero VAD v5 + 后台流式 Paraformer + 双信号神经判停 + SenseVoiceSmall + 两阶段打断 + 持久 HTTP/2 直连 LLM + 本地 GPU /ws/tts 双向流
-│   └── pstn-bridge/     # Rust PSTN 代打电话三方房间桥接网关（:18203，MemoryMax=256M）：BlueZ HFP-HF / Mock 驱动、WebRTC AEC3/NS/HPF/AGC 与重采样、未接通静音门控
+│   └── pstn-bridge/     # Rust PSTN 代打电话三方房间桥接网关（:18203，MemoryMax=256M）：BlueZ HFP-HF / Mock 驱动、WebRTC AEC3/NS/HPF/AGC 与重采样、未接通静音门控、接通后 16kHz 单声道录音旁路
 ├── contracts/           # OpenAPI 3.1 与 Protobuf（含 agent/v2/voice_signaling.proto）单一契约真相源
 ├── frontend/            # React 19 + TypeScript (strict) + Vite + Tailwind CSS v4 + Zustand + TanStack Query/Table + Recharts + LiveKit Client（按需动态加载）
 ├── deploy/              # Docker Compose（5 大中间件，全绑定 127.0.0.1）、PostgreSQL 唯一 7-Schema 38-表基线（deploy/migrations/001_schema.sql）与种子模板（deploy/postgres/seed/）
@@ -37,7 +37,7 @@ agent-react/
   - 对齐 Cargo Workspace 稳定版 Rust 工具链，正常使用标准 Rust 生态 crate（`tokio`、`reqwest`、`serde`/`serde_json`、`tokio-postgres`/`deadpool-postgres`、`redis`、`lapin` 等），不设“零外部依赖”或旧版 `rustc` 限制。
   - **单文件行数红线**：单个源码文件严格控制在 `<= 650` 行以内，按领域与职责模块化拆分。
 - **持久化、逻辑外键与 5 大中间件**：
-  - 固定 5 大基础设施中间件：**PostgreSQL 16**（7 个业务 Schema：`identity`、`conversation`、`model_catalog`、`knowledge`、`system`、`infra`、`memory`，共 38 张表，基线见 `deploy/migrations/001_schema.sql`，另支持 Rust 原生 `checkpoint.checkpoints` 状态快照表）、**Redis 7**（统一 Redis Streams 断线续传 `Last-Event-ID` + 热缓存 + ZSET 滑动窗口限流 + `Idempotency-Key`）、**MinIO**（原始文档、解析检查点、克隆音色参考音频与声纹特征）、**Milvus**（默认仅服务文字聊天知识库混合检索与长期记忆，不进入默认语音热路径；控制台关闭 `knowledge_entry` 时联动停服释放资源）、**RabbitMQ**（Transactional Outbox + 三级阶梯延迟重试 `10s/60s/300s` + DLQ + 租约幂等消费）。
+  - 固定 5 大基础设施中间件：**PostgreSQL 16**（7 个业务 Schema：`identity`、`conversation`、`model_catalog`、`knowledge`、`system`、`infra`、`memory`，共 38 张表，基线见 `deploy/migrations/001_schema.sql`，另支持 Rust 原生 `checkpoint.checkpoints` 状态快照表）、**Redis 7**（统一 Redis Streams 断线续传 `Last-Event-ID` + 热缓存 + ZSET 滑动窗口限流 + `Idempotency-Key`）、**MinIO**（原始文档、解析检查点、克隆音色参考音频、声纹特征与 PSTN 通话录音 M4A 归档）、**Milvus**（默认仅服务文字聊天知识库混合检索与长期记忆，不进入默认语音热路径；控制台关闭 `knowledge_entry` 时联动停服释放资源）、**RabbitMQ**（Transactional Outbox + 6 条业务队列含 `q.pstn.recording` + 三级阶梯延迟重试 `10s/60s/300s` + `q.dead_letter` + 租约幂等消费）。
   - **全库逻辑外键红线**：全库 SQL 严禁声明物理 `FOREIGN KEY` / `REFERENCES` 约束，所有实体关联一致性与级联清理必须通过应用层事务 + PostgreSQL Transactional Outbox + RabbitMQ `q.resource.cleanup` 显式保障。
   - **严禁定时轮询健康检查**：`deploy/docker-compose.yml` 严禁为容器配置定时 `healthcheck`，亦不得在业务或运维侧引入任何周期性轮询探活任务；`/health` 与 `/health/ready` 仅用于发布验收与人工按需排障。
 - **安全与加密契约（SEC-01 / SEC-02）**：

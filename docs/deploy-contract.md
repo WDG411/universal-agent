@@ -42,7 +42,7 @@
     "deployed_at": "<APP_DEPLOYED_AT 或 null>"
   }
   ```
-- **全量依赖就绪探针**：`GET /health/ready`（免鉴权，实测 PostgreSQL、Redis、MinIO、Milvus 及可选 RabbitMQ，单项 3 秒超时）：
+- **全量依赖就绪探针**：`GET /health/ready`（免鉴权，实测 PostgreSQL、Redis、MinIO、Milvus 及可选 RabbitMQ，单项 3 秒超时；当后台关闭 `knowledge_entry` 开关时自动跳过 Milvus 强校验并返回 `disabled`）：
   - 全部通过返回 HTTP `200`；任一不可用返回 HTTP `503` 及具体故障项：
   ```json
   {
@@ -72,7 +72,7 @@
 
 ## 3. 连接上限、超时与 SSE 断线恢复契约
 
-- `gateway-server` 内置纯标准库 HTTP/1.1 并发连接保护（`MAX_CONCURRENT_CONNECTIONS` 超限返回 `503 SERVER_BUSY`）与读写超时控制；控制面重启时，独立运行的 `voice-media` 与 LiveKit SFU 通话链路不受影响。
+- `gateway-server` 基于 **Axum 0.8 + Tokio** 原生异步运行时（`server/http_server/{mod,sse}.rs`）：收到 `SIGTERM`/`SIGINT` 后通过共享 `watch` 通道主动结束全部长连接 SSE（`/api/chat/events`、`/api/knowledge/events`、`/api/streams/{topic}`），在 `HTTP_GRACEFUL_DRAIN_SECS = 6s` 内排空在途请求并继续等待 RabbitMQ 消费者排空（上限 `10s`）后 `0` 退出；控制面重启时，独立运行的 `voice-media` 与 LiveKit SFU 通话链路不受影响。
 - 前端对话流（基于 Redis Streams 与 `Last-Event-ID` 断线续传）与知识库事件流（重连收到 `ready` 重置退避、收到 `changed` 增量刷新列表）均已具备自动恢复能力。
 
 ---
