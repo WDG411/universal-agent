@@ -159,9 +159,9 @@ const DEFAULT_SYSTEM_PROMPTS: &[PromptDefaultSpec] = &[
         key: "document_repair",
         name: "文档解析修复提示词",
         role: "document_repair",
-        description: "修复文档解析产出的 OCR 错字、断行、标题与表格结构",
+        description: "修复文档解析产出的 OCR 错字、断行、标题与表格结构（留空表示关闭 LLM 解析修复）",
         default_content: "你是文档解析修复助手，负责整理原始解析出的 Markdown 文本以便检索：\n1. 纠正明显 OCR 错字、断词与异常硬换行，合并被拆断的自然段。\n2. 规范标题层级、表格、列表与公式排版，去除重复页眉页脚与乱码，完整保留代码块。\n3. 严禁增删或改写原文事实与数据；直接输出修复后的 Markdown，不加解释或外层围栏。",
-        allow_empty: false,
+        allow_empty: true,
     },
     PromptDefaultSpec {
         key: "pstn_outbound",

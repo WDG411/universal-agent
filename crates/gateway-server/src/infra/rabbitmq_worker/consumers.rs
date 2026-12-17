@@ -243,13 +243,13 @@ pub(super) async fn handle_mail_send(deps: WorkerDeps, body: Vec<u8>) -> Result<
 // Worker LLM & PG Settings Helpers (Memory Extract + Compliance)
 // ============================================================================
 
-struct WorkerLlmEndpoint {
-    base_url: String,
-    api_key: String,
-    model: String,
+pub(super) struct WorkerLlmEndpoint {
+    pub(super) base_url: String,
+    pub(super) api_key: String,
+    pub(super) model: String,
 }
 
-fn worker_llm_client() -> &'static reqwest::Client {
+pub(super) fn worker_llm_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -273,7 +273,10 @@ fn resolve_system_compliance_llm() -> Option<WorkerLlmEndpoint> {
 }
 
 /// Resolve a chat LLM endpoint strictly owned by `user_id` (zero cross-tenant key access).
-async fn resolve_worker_chat_llm(deps: &WorkerDeps, user_id: i64) -> Option<WorkerLlmEndpoint> {
+pub(super) async fn resolve_worker_chat_llm(
+    deps: &WorkerDeps,
+    user_id: i64,
+) -> Option<WorkerLlmEndpoint> {
     let rows = deps.pg
         .query_params(
             "SELECT m.upstream_name, p.provider, p.base_url, p.api_key_ciphertext \

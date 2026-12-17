@@ -273,7 +273,7 @@ impl GatewayApp {
             .collect();
         let role_options: Vec<String> = ALLOWED_ROLES
             .iter()
-            .filter(|(role, _, _, _)| *role != "chunking_advisor" && *role != "document_repair")
+            .filter(|(role, _, _, _)| *role != "chunking_advisor")
             .map(|(role, label, kind, group)| {
                 let bound = binding_map.get(*role).map(|s| s.as_str()).unwrap_or("");
                 let kind_ids: Vec<String> = models

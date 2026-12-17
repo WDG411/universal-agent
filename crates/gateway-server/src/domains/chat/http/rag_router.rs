@@ -1,0 +1,301 @@
+//! Enriched hybrid RAG retrieval (`file_name` + `section_path`), `KnowledgeSource[]` JSON
+//! formatting, and LLM intent-router response parsing for chat turns.
+
+use std::collections::HashMap;
+
+use serde_json::{json, Value};
+
+use crate::http::GatewayApp;
+use crate::http_knowledge::{
+    extract_kb_retrieval_options, fuse_candidates_rrf, maybe_rerank_candidates,
+    search_pg_lexical_candidates, RetrievalCandidate,
+};
+use crate::modules::knowledge_pg;
+use crate::pg::PgClient;
+
+/// Parsed result of running the admin-configured `router` prompt against the router LLM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RouterDecision {
+    pub route: &'static str, // "chitchat" | "normal"
+    pub title: Option<String>,
+}
+
+/// Parses the LLM response from the admin-configured `router` prompt.
+pub(crate) fn parse_router_decision(raw: &str) -> Option<RouterDecision> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cleaned = if let Some(rest) = trimmed.strip_prefix("```") {
+        let body = rest
+            .strip_prefix("json")
+            .or_else(|| rest.strip_prefix("JSON"))
+            .unwrap_or(rest)
+            .trim_start_matches(['\r', '\n']);
+        body.strip_suffix("```").unwrap_or(body).trim()
+    } else {
+        trimmed
+    };
+
+    if let Ok(val) = serde_json::from_str::<Value>(cleaned) {
+        let route_raw = val
+            .get("route")
+            .or_else(|| val.get("branch"))
+            .or_else(|| val.get("intent"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let route = match route_raw.as_str() {
+            "chitchat" | "casual" | "chat" => "chitchat",
+            "normal" | "task" | "rag" => "normal",
+            _ => return None,
+        };
+        let title = val
+            .get("title")
+            .and_then(|v| v.as_str())
+            .and_then(ai_runtime::context::sanitize_generated_title);
+        return Some(RouterDecision { route, title });
+    }
+
+    let lower = cleaned.to_ascii_lowercase();
+    if lower.starts_with("chitchat") || lower.contains("\"chitchat\"") || lower == "闲聊" {
+        return Some(RouterDecision {
+            route: "chitchat",
+            title: None,
+        });
+    }
+    if lower.starts_with("normal") || lower.contains("\"normal\"") || lower == "正常" {
+        return Some(RouterDecision {
+            route: "normal",
+            title: None,
+        });
+    }
+    None
+}
+
+/// Performs unified hybrid RAG retrieval (Milvus dense + PG lexical + RRF + optional rerank)
+/// and enriches every candidate with real `file_name` and `section_path` from PostgreSQL.
+pub(crate) async fn retrieve_rag_candidates(
+    app: &GatewayApp,
+    pg: &PgClient,
+    uid: i64,
+    kb_ids: &[String],
+    query: &str,
+    top_k: usize,
+) -> Vec<RetrievalCandidate> {
+    if kb_ids.is_empty() || query.trim().is_empty() {
+        return Vec::new();
+    }
+    let top_k_clamped = top_k.clamp(1, 8);
+    let bases = knowledge_pg::list_bases(pg, uid).await.unwrap_or_default();
+    let opts = extract_kb_retrieval_options(&bases, kb_ids);
+    let recall_limit = if opts.rerank_enabled {
+        (top_k_clamped * 3).clamp(top_k_clamped, 24)
+    } else {
+        top_k_clamped
+    };
+
+    let mut dense_candidates = Vec::new();
+    if let Some(ref milvus) = app.milvus_v2 {
+        match GatewayApp::embed_texts_real(Some(pg), uid, &opts.embedding_model, &[query.to_string()])
+            .await
+        {
+            Ok((vecs, _dim)) => {
+                if let Some(query_vec) = vecs.into_iter().next().filter(|v| !v.is_empty()) {
+                    if let Ok(hits) = milvus
+                        .search_chunks(
+                            crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION,
+                            uid,
+                            kb_ids,
+                            &query_vec,
+                            recall_limit,
+                        )
+                        .await
+                    {
+                        for h in hits {
+                            dense_candidates.push(RetrievalCandidate {
+                                parent_id: h.parent_id,
+                                kb_id: h.kb_id,
+                                doc_id: h.doc_id,
+                                file_name: String::new(),
+                                section_path: Vec::new(),
+                                content: h.chunk_text,
+                                score: h.score as f64,
+                            });
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!("[chat-rag] embedding failed, falling back to PG lexical RAG: {err}");
+            }
+        }
+    }
+
+    let lexical_candidates = if opts.hybrid_bm25 || dense_candidates.is_empty() {
+        search_pg_lexical_candidates(pg, uid, kb_ids, query, recall_limit).await
+    } else {
+        Vec::new()
+    };
+
+    let fused = fuse_candidates_rrf(dense_candidates, lexical_candidates, recall_limit);
+    let mut final_hits = maybe_rerank_candidates(pg, uid, query, &opts, fused, top_k_clamped).await;
+    enrich_rag_candidate_metadata(pg, uid, &mut final_hits).await;
+    final_hits
+}
+
+/// Fills missing `file_name` and `section_path` on dense Milvus candidates from PostgreSQL.
+async fn enrich_rag_candidate_metadata(
+    pg: &PgClient,
+    uid: i64,
+    hits: &mut [RetrievalCandidate],
+) {
+    let mut doc_names: HashMap<String, String> = HashMap::new();
+    let mut parent_meta: HashMap<String, (String, Vec<String>)> = HashMap::new();
+
+    for hit in hits.iter() {
+        if !hit.file_name.is_empty() && !hit.section_path.is_empty() {
+            continue;
+        }
+        if !hit.parent_id.is_empty() && !parent_meta.contains_key(&hit.parent_id) {
+            if let Ok(rows) = pg
+                .query_params(
+                    "SELECT d.file_name, p.section_path \
+                     FROM knowledge.parent_chunks p \
+                     JOIN knowledge.documents d ON d.id = p.doc_id \
+                     WHERE p.id::text = $1 AND d.user_id = $2 \
+                     LIMIT 1",
+                    &[&hit.parent_id, &uid],
+                )
+                .await
+            {
+                if let Some(row) = rows.first() {
+                    let fname = row.get_str("file_name");
+                    let sec = parse_pg_text_array(&row.get_str("section_path"));
+                    parent_meta.insert(hit.parent_id.clone(), (fname, sec));
+                }
+            }
+        }
+        if !hit.doc_id.is_empty() && !doc_names.contains_key(&hit.doc_id) {
+            if let Ok(rows) = pg
+                .query_params(
+                    "SELECT file_name FROM knowledge.documents WHERE id::text = $1 AND user_id = $2 LIMIT 1",
+                    &[&hit.doc_id, &uid],
+                )
+                .await
+            {
+                if let Some(row) = rows.first() {
+                    doc_names.insert(hit.doc_id.clone(), row.get_str("file_name"));
+                }
+            }
+        }
+    }
+
+    for hit in hits.iter_mut() {
+        if let Some((fname, sec)) = parent_meta.get(&hit.parent_id) {
+            if hit.file_name.is_empty() && !fname.is_empty() {
+                hit.file_name = fname.clone();
+            }
+            if hit.section_path.is_empty() && !sec.is_empty() {
+                hit.section_path = sec.clone();
+            }
+        }
+        if hit.file_name.is_empty() {
+            if let Some(fname) = doc_names.get(&hit.doc_id) {
+                hit.file_name = fname.clone();
+            }
+        }
+        if hit.file_name.is_empty() {
+            hit.file_name = "知识库文档".to_string();
+        }
+    }
+}
+
+fn parse_pg_text_array(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        return Vec::new();
+    }
+    let inner = trimmed
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(trimmed);
+    inner
+        .split(',')
+        .map(|s| s.trim().trim_matches('"').replace("\\\"", "\""))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Serializes RAG hits into the exact `KnowledgeSource[]` JSON expected by Web & Android clients.
+pub(crate) fn format_sources_json(hits: &[RetrievalCandidate]) -> String {
+    let items: Vec<Value> = hits
+        .iter()
+        .map(|h| {
+            json!({
+                "parent_id": h.parent_id,
+                "kb_id": h.kb_id,
+                "doc_id": h.doc_id,
+                "file_name": if h.file_name.is_empty() { "知识库文档" } else { h.file_name.as_str() },
+                "section_path": h.section_path,
+                "content": h.content,
+            })
+        })
+        .collect();
+    Value::Array(items).to_string()
+}
+
+/// Formats RAG hits into a compact readable summary for `tool_result.output`.
+pub(crate) fn format_rag_tool_output(hits: &[RetrievalCandidate]) -> String {
+    if hits.is_empty() {
+        return "未在当前知识库中检索到相关片段。".to_string();
+    }
+    let mut out = format!("共命中 {} 条知识库片段：\n", hits.len());
+    for (idx, hit) in hits.iter().enumerate() {
+        let title = if hit.file_name.is_empty() {
+            "知识库文档"
+        } else {
+            hit.file_name.as_str()
+        };
+        let sec = if hit.section_path.is_empty() {
+            String::new()
+        } else {
+            format!(" / {}", hit.section_path.join(" > "))
+        };
+        let snippet: String = hit.content.trim().chars().take(260).collect();
+        out.push_str(&format!("[{}] {}{}\n{}\n", idx + 1, title, sec, snippet));
+    }
+    out.trim_end().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn router_decision_parses_json_fenced_and_plain_text() {
+        assert_eq!(
+            parse_router_decision(r#"{"route":"chitchat","title":"日常问候"}"#),
+            Some(RouterDecision {
+                route: "chitchat",
+                title: Some("日常问候".to_string()),
+            })
+        );
+        assert_eq!(
+            parse_router_decision("```json\n{\"route\":\"normal\",\"title\":\"周末旅行规划\"}\n```"),
+            Some(RouterDecision {
+                route: "normal",
+                title: Some("周末旅行规划".to_string()),
+            })
+        );
+        assert_eq!(
+            parse_router_decision("normal"),
+            Some(RouterDecision {
+                route: "normal",
+                title: None,
+            })
+        );
+        assert_eq!(parse_router_decision(""), None);
+    }
+}

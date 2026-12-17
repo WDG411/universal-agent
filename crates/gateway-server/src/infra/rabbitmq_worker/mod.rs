@@ -12,6 +12,7 @@ mod consumers;
 mod ingest;
 mod outbox_relay;
 mod pstn_recording;
+mod repair;
 
 use std::sync::Arc;
 use std::time::Duration;

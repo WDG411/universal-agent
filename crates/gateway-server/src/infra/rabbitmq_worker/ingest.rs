@@ -91,13 +91,16 @@ async fn execute_knowledge_ingest(
         .ok_or_else(|| "minio client unavailable for knowledge ingest".to_string())?;
     let raw_bytes = minio.get_object(&payload.bucket, &payload.object_key).await?;
     let mineru_token = resolve_mineru_token(deps, payload.user_id).await;
-    let extracted_text = extract_document_text_with_token(
+    let is_binary = is_binary_document(&raw_bytes, &payload.file_name, &payload.mime_type);
+    let raw_extracted = extract_document_text_with_token(
         &raw_bytes,
         &payload.file_name,
         &payload.mime_type,
         mineru_token.as_deref(),
     )
     .await?;
+    let extracted_text =
+        super::repair::maybe_repair_extracted_markdown(deps, payload.user_id, is_binary, raw_extracted).await;
     let parent_chunks = chunk_markdown_parent_child(&extracted_text, &payload.file_name);
 
     // Replace existing parent chunks for idempotent re-ingestion.

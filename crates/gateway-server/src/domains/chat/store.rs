@@ -307,9 +307,9 @@ impl ConversationStore for PgConversationStore {
         Ok(conv)
     }
 
-    async fn append_message(&self, msg: MessageRecord) {
+    async fn append_message(&self, msg: MessageRecord) -> Option<String> {
         if !is_uuid_like(&msg.conversation_id) {
-            return;
+            return None;
         }
         let sql = "WITH target_thread AS ( \
                 SELECT id, user_id FROM conversation.threads WHERE id = $1::uuid \
@@ -320,14 +320,18 @@ impl ConversationStore for PgConversationStore {
                 SELECT t.id, t.user_id, n.s, $2, $3 \
                 FROM target_thread t CROSS JOIN next_seq n \
                 RETURNING id \
+            ), touch AS ( \
+                UPDATE conversation.threads \
+                SET updated_at = now() \
+                WHERE id = $1::uuid AND EXISTS (SELECT 1 FROM ins) \
             ) \
-            UPDATE conversation.threads \
-            SET updated_at = now() \
-            WHERE id = $1::uuid AND EXISTS (SELECT 1 FROM ins)";
-        let _ = self
-            .pg
-            .execute_params(sql, &[&msg.conversation_id, &msg.role, &msg.content])
-            .await;
+            SELECT id::text AS id FROM ins";
+        self.pg
+            .query_params(sql, &[&msg.conversation_id, &msg.role, &msg.content])
+            .await
+            .ok()
+            .and_then(|rows| rows.first().map(|r| r.get_str("id")))
+            .filter(|id| !id.is_empty())
     }
 
     async fn list_messages(&self, conversation_id: &str) -> Vec<MessageRecord> {

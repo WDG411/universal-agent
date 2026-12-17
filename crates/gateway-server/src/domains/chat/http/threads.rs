@@ -145,23 +145,87 @@ impl GatewayApp {
             };
             return HttpResponse::error(code, "CONVERSATION_ACCESS_ERROR", &e.to_string());
         }
-        let msgs: Vec<String> = self
-            .conversations
-            .get_messages(conv_id)
-            .await
+        let raw_msgs = self.conversations.get_messages(conv_id).await;
+        let tool_calls = self.conversations.get_tool_calls(conv_id).await;
+        let mut tools_by_msg: std::collections::HashMap<String, Vec<serde_json::Value>> =
+            std::collections::HashMap::new();
+        for tc in tool_calls {
+            let args: serde_json::Value = serde_json::from_str::<serde_json::Value>(&tc.arguments_json)
+                .ok()
+                .filter(|v| v.is_object())
+                .unwrap_or_else(|| serde_json::json!({}));
+            let res_val: Option<serde_json::Value> = tc
+                .result_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+            let (output, is_error, sources) = match res_val {
+                Some(serde_json::Value::Object(ref obj)) => {
+                    let out = obj
+                        .get("output")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string)
+                        .or_else(|| tc.result_json.clone());
+                    let err = obj
+                        .get("is_error")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(tc.status == "failed");
+                    let srcs = obj.get("sources").cloned();
+                    (out, err, srcs)
+                }
+                _ => (tc.result_json.clone(), tc.status == "failed", None),
+            };
+            let mut item = serde_json::json!({
+                "tool_call_id": tc.id,
+                "name": tc.tool_name,
+                "args": args,
+                "output": output,
+                "is_error": is_error,
+            });
+            if let Some(srcs) = sources {
+                if let Some(map) = item.as_object_mut() {
+                    map.insert("sources".to_string(), srcs);
+                }
+            }
+            tools_by_msg
+                .entry(tc.message_id.clone())
+                .or_default()
+                .push(item);
+        }
+
+        let msgs: Vec<serde_json::Value> = raw_msgs
             .iter()
             .map(|m| {
-                format!(
-                    r#"{{"id":{},"conversation_id":{},"role":{},"content":{},"created_at":{}}}"#,
-                    json_string(&m.id),
-                    json_string(&m.conversation_id),
-                    json_string(&m.role),
-                    json_string(&m.content),
-                    json_string(&format_unix_iso(m.created_at))
-                )
+                let tc_list = tools_by_msg.remove(&m.id).unwrap_or_default();
+                serde_json::json!({
+                    "id": m.id,
+                    "conversation_id": m.conversation_id,
+                    "role": m.role,
+                    "content": m.content,
+                    "tool_calls": tc_list,
+                    "created_at": format_unix_iso(m.created_at),
+                })
             })
             .collect();
-        HttpResponse::json(200, format!("[{}]", msgs.join(",")))
+
+        let pending_interrupt = if let Some(ref pg) = self.pg {
+            let store = crate::modules::conversations_pg::PgRunTrackingStore::new(pg.clone());
+            store
+                .list_pending_hitl_for_thread(conv_id)
+                .await
+                .ok()
+                .and_then(|list| list.into_iter().next())
+                .map(|rec| super::tools::format_pending_interrupt_value(&rec))
+        } else {
+            None
+        };
+
+        let body = serde_json::json!({
+            "thread_id": conv_id,
+            "messages": msgs,
+            "pending_interrupt": pending_interrupt,
+        })
+        .to_string();
+        HttpResponse::json(200, body)
     }
 
     pub(crate) async fn handle_android_chat_thread_pin(&self, req: &HttpRequest) -> HttpResponse {

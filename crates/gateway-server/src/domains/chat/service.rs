@@ -215,7 +215,7 @@ pub trait ConversationStore: Send + Sync {
         reason: Option<String>,
     ) -> Result<Conversation, ConversationError>;
 
-    async fn append_message(&self, msg: MessageRecord);
+    async fn append_message(&self, msg: MessageRecord) -> Option<String>;
     async fn list_messages(&self, conversation_id: &str) -> Vec<MessageRecord>;
     async fn list_recent_messages(&self, conversation_id: &str, limit: usize)
         -> Vec<MessageRecord>;
@@ -381,14 +381,16 @@ impl ConversationService {
             return Err(ConversationError::NotFound(conversation_id.to_string()));
         }
         let seq = self.id_seq.fetch_add(1, Ordering::Relaxed);
-        let msg = MessageRecord {
+        let mut msg = MessageRecord {
             id: format!("msg_{:06}", seq),
             conversation_id: conversation_id.to_string(),
             role: role.to_string(),
             content: content.to_string(),
             created_at: unix_now_secs(),
         };
-        self.store.append_message(msg.clone()).await;
+        if let Some(real_id) = self.store.append_message(msg.clone()).await {
+            msg.id = real_id;
+        }
         Ok(msg)
     }
 

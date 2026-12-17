@@ -1,8 +1,10 @@
 //! Conversation, message, and live LLM SSE streaming handlers for [`GatewayApp`].
 
-mod threads;
-mod turn_prep;
+mod rag_router;
 mod streaming;
+mod threads;
+mod tools;
+mod turn_prep;
 mod voice_rpc;
 
 use crate::auth::AuthPrincipal;
@@ -35,6 +37,9 @@ pub(crate) struct PreparedChatTurn {
     pub user_msg_id: Option<String>,
     pub user_text: String,
     pub is_first_turn: bool,
+    pub kb_ids: Vec<String>,
+    pub rag_hits: Vec<crate::http_knowledge::RetrievalCandidate>,
+    pub router_title: Option<String>,
     pub stream_req: StreamChatRequest,
     pub turn_state: ai_runtime::graph::TurnGraphState,
     pub visited_nodes: Vec<String>,
@@ -64,22 +69,56 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn format_sse_run_started(run_id: &str, message_id: &str) -> String {
+    /// Canonical `run_start` frame compatible with both Web (`events.ts`) and Android (`ChatRepository.kt`).
+    pub(crate) fn format_sse_run_start(run_id: &str, thread_id: &str, message_id: &str) -> String {
         format!(
-            "id: 1-0\nevent: run_started\ndata: {{\"type\":\"run_started\",\"run_id\":{},\"message_id\":{}}}\n\n",
+            "id: 1-0\nevent: run_start\ndata: {{\"type\":\"run_start\",\"run_id\":{},\"thread_id\":{},\"message_id\":{}}}\n\n",
             json_string(run_id),
+            json_string(thread_id),
             json_string(message_id),
         )
     }
 
-    pub(crate) fn format_sse_delta(seq: usize, ev_type: &str, message_id: &str, text: &str) -> String {
+    pub(crate) fn format_sse_node_event(
+        seq: usize,
+        ev_type: &str,
+        run_id: &str,
+        node: &str,
+        task_id: Option<&str>,
+    ) -> String {
+        let task_extra = task_id
+            .map(|t| format!(",\"task_id\":{}", json_string(t)))
+            .unwrap_or_default();
         format!(
-            "id: {}-0\nevent: {}\ndata: {{\"type\":{},\"message_id\":{},\"text\":{}}}\n\n",
+            "id: {}-0\nevent: {}\ndata: {{\"type\":{},\"run_id\":{},\"node\":{}{}}}\n\n",
             seq,
             ev_type,
             json_string(ev_type),
+            json_string(run_id),
+            json_string(node),
+            task_extra,
+        )
+    }
+
+    /// Canonical `token` frame carrying either content delta or reasoning delta.
+    pub(crate) fn format_sse_token(
+        seq: usize,
+        run_id: &str,
+        message_id: &str,
+        content: &str,
+        reasoning: Option<&str>,
+    ) -> String {
+        let reasoning_extra = reasoning
+            .filter(|r| !r.is_empty())
+            .map(|r| format!(",\"reasoning\":{}", json_string(r)))
+            .unwrap_or_default();
+        format!(
+            "id: {}-0\nevent: token\ndata: {{\"type\":\"token\",\"run_id\":{},\"message_id\":{},\"content\":{}{}}}\n\n",
+            seq,
+            json_string(run_id),
             json_string(message_id),
-            json_string(text),
+            json_string(content),
+            reasoning_extra,
         )
     }
 
@@ -98,10 +137,83 @@ impl GatewayApp {
         )
     }
 
-    pub(crate) fn format_sse_run_completed(
+    /// Canonical `tool_call` frame with guaranteed JSON-object `args` (strictly matches `events.ts` & Android).
+    pub(crate) fn format_sse_tool_call(
         seq: usize,
         run_id: &str,
         message_id: &str,
+        tool_call_id: &str,
+        name: &str,
+        args_json: &str,
+    ) -> String {
+        format!(
+            "id: {}-0\nevent: tool_call\ndata: {{\"type\":\"tool_call\",\"run_id\":{},\"message_id\":{},\"tool_call_id\":{},\"name\":{},\"args\":{}}}\n\n",
+            seq,
+            json_string(run_id),
+            json_string(message_id),
+            json_string(tool_call_id),
+            json_string(name),
+            args_json,
+        )
+    }
+
+    /// Canonical `tool_result` frame with optional `sources` array for RAG citation cards.
+    pub(crate) fn format_sse_tool_result(
+        seq: usize,
+        run_id: &str,
+        tool_call_id: &str,
+        name: &str,
+        output: &str,
+        is_error: bool,
+        sources_json: Option<&str>,
+    ) -> String {
+        let sources_extra = sources_json
+            .filter(|s| !s.is_empty() && *s != "[]")
+            .map(|s| format!(",\"sources\":{s}"))
+            .unwrap_or_default();
+        format!(
+            "id: {}-0\nevent: tool_result\ndata: {{\"type\":\"tool_result\",\"run_id\":{},\"tool_call_id\":{},\"name\":{},\"output\":{},\"is_error\":{}{}}}\n\n",
+            seq,
+            json_string(run_id),
+            json_string(tool_call_id),
+            json_string(name),
+            json_string(output),
+            is_error,
+            sources_extra,
+        )
+    }
+
+    /// Canonical `interrupt` frame for `ask_human` HITL pause.
+    pub(crate) fn format_sse_interrupt(
+        seq: usize,
+        run_id: &str,
+        interrupt_id: &str,
+        kind: &str,
+        title: &str,
+        description: Option<&str>,
+        payload_json: &str,
+    ) -> String {
+        let desc_json = description
+            .map(json_string)
+            .unwrap_or_else(|| "null".to_string());
+        format!(
+            "id: {}-0\nevent: interrupt\ndata: {{\"type\":\"interrupt\",\"run_id\":{},\"interrupt_id\":{},\"kind\":{},\"title\":{},\"description\":{},\"payload\":{}}}\n\n",
+            seq,
+            json_string(run_id),
+            json_string(interrupt_id),
+            json_string(kind),
+            json_string(title),
+            desc_json,
+            payload_json,
+        )
+    }
+
+    /// Canonical `done` frame (`status`: `completed` | `interrupted` | `cancelled` | `error`).
+    pub(crate) fn format_sse_done(
+        seq: usize,
+        run_id: &str,
+        status: &str,
+        final_message_id: Option<&str>,
         finish_reason: &str,
         ttft_ms: Option<u64>,
         duration_ms: Option<u64>,
@@ -112,6 +224,9 @@ impl GatewayApp {
             finish_reason
         };
         let mut extra = String::new();
+        if let Some(mid) = final_message_id.filter(|s| !s.is_empty()) {
+            extra.push_str(&format!(",\"final_message_id\":{}", json_string(mid)));
+        }
         if let Some(ttft) = ttft_ms {
             extra.push_str(&format!(",\"ttft_ms\":{}", ttft));
         }
@@ -119,33 +234,22 @@ impl GatewayApp {
             extra.push_str(&format!(",\"duration_ms\":{}", dur));
         }
         format!(
-            "id: {}-0\nevent: run_completed\ndata: {{\"type\":\"run_completed\",\"run_id\":{},\"message_id\":{},\"finish_reason\":{}{}}}\n\n",
+            "id: {}-0\nevent: done\ndata: {{\"type\":\"done\",\"run_id\":{},\"status\":{},\"finish_reason\":{}{}}}\n\n",
             seq,
             json_string(run_id),
-            json_string(message_id),
+            json_string(status),
             json_string(reason),
             extra,
         )
     }
 
-    pub(crate) fn format_sse_tool_call_delta(
-        seq: usize,
-        message_id: &str,
-        index: usize,
-        id: Option<&str>,
-        name: Option<&str>,
-        arguments_delta: &str,
-    ) -> String {
-        let id_json = id.map(json_string).unwrap_or_else(|| "null".to_string());
-        let name_json = name.map(json_string).unwrap_or_else(|| "null".to_string());
+    pub(crate) fn format_sse_error(seq: usize, run_id: &str, code: &str, message: &str) -> String {
         format!(
-            "id: {}-0\nevent: tool_call\ndata: {{\"type\":\"tool_call\",\"message_id\":{},\"index\":{},\"id\":{},\"name\":{},\"arguments_delta\":{}}}\n\n",
+            "id: {}-0\nevent: error\ndata: {{\"type\":\"error\",\"run_id\":{},\"code\":{},\"message\":{}}}\n\n",
             seq,
-            json_string(message_id),
-            index,
-            id_json,
-            name_json,
-            json_string(arguments_delta),
+            json_string(run_id),
+            json_string(code),
+            json_string(message),
         )
     }
 
