@@ -22,6 +22,8 @@ Android 应用更新发布模块负责打通 `agent-react-android` CI 构建流�
 
 ### 1.3 对外提供的 Rust Trait / Service 接口与跨模块依赖
 
+> 以下签名为领域概念接口契约，现役落点以 `crates/gateway-server/src/domains/updates/` 实际实现为准。
+
 | 组件 | 定位 | 核心方法 / 职责 |
 | :--- | :--- | :--- |
 | `ReleaseStore`（trait） & `PgReleaseStore` | 发版元数据仓储抽象与 PostgreSQL 生产实现（`domains/updates/pg.rs`） | `save_release`（幂等 UPSERT）、`latest_release(platform)`、`list_releases(platform, limit)`、`has_mandatory_between(platform, from_version_code, to_version_code)` |

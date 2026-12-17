@@ -26,6 +26,8 @@
 
 ### 1.3 对外提供的 Rust Trait / Service 接口与跨模块依赖
 
+> 以下签名为领域概念接口契约，现役落点以 `crates/gateway-server/src/domains/knowledge/` 与 `infra/rabbitmq_worker/ingest.rs` 实际实现为准。
+
 #### 核心架构组件与生产实现位置
 
 | 类型 / 模块 | 所在文件 | 职责说明 |

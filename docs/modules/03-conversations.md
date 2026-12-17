@@ -24,6 +24,8 @@
 
 ### 1.3 对外提供的 Rust Trait / Service 接口
 
+> 以下签名为领域概念接口契约，现役落点以 `crates/gateway-server/src/domains/chat/` 实际实现为准。
+
 核心抽象位于 `crates/gateway-server/src/domains/chat/store.rs` 与 `pg/`：
 
 ```rust
@@ -333,7 +335,7 @@ pub trait ConversationStore: Send + Sync {
 - **在途流联动**：删除前若该 `thread_id` 有在途运行（由 04 模块运行注册表查询），先置位其 `Arc<AtomicBool>` 取消信号中止推理，再提交删除事务，防止删除后异步写回产生孤儿消息。
 
 ### 5.5 零假回复与零静默降级红线
-1. **严禁伪造本地会话**：`ChatWorkspace.tsx` 创建会话失败时必须弹出错误提示并保持无会话态，严禁生成 `local-*` 假 ID。
+1. **严禁伪造本地会话**：`frontend/src/features/conversations/ConversationWorkspace.tsx` 创建会话失败时必须弹出错误提示并保持无会话态，严禁生成 `local-*` 假 ID。
 2. **严禁伪造数据库 ID 与吞错**：`PgConversationStore` 所有写操作必须检查 PG 执行结果，使用 `RETURNING` 获取真实 UUID 与 `seq`，失败一律返回 `Err(ConversationError::Db(...))` 映射为 HTTP `500`。
 3. **严禁假合规更新**：`PgConversationStore::atomic_update_compliance_status` 必须真实落库 `conversation.messages`，严禁内存伪造返回。
 

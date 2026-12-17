@@ -27,10 +27,10 @@
 | `PgPool` | `infra/pg/` | 异步连接池复用、参数化查询、启动期 7 Schema 表结构自检与 `LISTEN infra_outbox_ready` 实时唤醒 |
 | `RedisPool` & `EventStreamHub` | `infra/redis_pool/` & `infra/streams.rs` | 连接池复用、会话状态缓存、滑动窗口限流、`Idempotency-Key` 防重与 `XREAD BLOCK` 长阻塞 SSE 扇出 |
 | `PgOutboxStore` & `OutboxRelay` | `infra/pg_outbox.rs` & `infra/rabbitmq_worker/outbox_relay.rs` | `FOR UPDATE SKIP LOCKED` 三阶段中继 + `LISTEN infra_outbox_ready` 唤醒 + `lapin` AMQP 0-9-1 发布 |
-| `PgConsumedEventStore` & MQ Workers | `infra/mq.rs` & `infra/rabbitmq_worker/{mod,consumers,ingest,pstn_recording}.rs` | 生产 AMQP 0-9-1 消费者（6 条业务队列：`q.resource.cleanup`、`q.knowledge.ingest`、`q.chat.compliance`、`q.memory.extract`、`q.mail.send`、`q.pstn.recording`）、三级阶梯延迟重试与 `q.dead_letter` |
-| `MilvusClient` / `MinioClient` | `infra/milvus_v2.rs` & `infra/minio_s3.rs` | AWS SigV4 签名 MinIO 客户端（支持流式读写与前缀批量删除）与 Milvus v2 混合检索/标量过滤删除客户端 |
-| `HttpDependencyProbe` | `infra/health_probe.rs` | 并发实测 PostgreSQL、Redis、MinIO、Milvus、RabbitMQ（单项 3s 超时，遵循零定时轮询契约） |
-| `PeriodicMaintenanceRunner` & `GarbageCollector` | 目标新增 `infra/{maintenance,gc}.rs` | 定时隔离执行语音/MinIO/PG 垃圾清理与每日指标刷盘 |
+| `PgOutboxStore`（幂等消费）& MQ Workers | `infra/pg_outbox.rs`、`infra/mq.rs` & `infra/rabbitmq_worker/{mod,consumers,ingest,pstn_recording}.rs` | 生产 AMQP 0-9-1 消费者（6 条业务队列：`q.resource.cleanup`、`q.knowledge.ingest`、`q.chat.compliance`、`q.memory.extract`、`q.mail.send`、`q.pstn.recording`）、三级阶梯延迟重试与 `q.dead_letter` |
+| `MilvusV2Client` / `MinioS3Client` | `infra/milvus_v2.rs` & `infra/minio_s3.rs` | AWS SigV4 签名 MinIO 客户端（支持流式读写与前缀批量删除）与 Milvus v2 混合检索/标量过滤删除客户端 |
+| 依赖就绪探针 | `infra/health_probe.rs` | 并发实测 PostgreSQL、Redis、MinIO、Milvus（`knowledge_entry=false` 时标记 `disabled`）、RabbitMQ（单项 3s 超时，遵循零定时轮询契约） |
+| 后台定时 GC（按零轮询契约未启用） | 预留扩展位 | 遵循零后台周期轮询红线，当前版本不启动周期性后台清理线程；资源级联删除由 `q.resource.cleanup` 事件驱动执行 |
 
 ---
 
@@ -186,7 +186,6 @@
 | **单元测试（Rust）** | `OutboxRelay` 三阶段 + 连接级短路：3 条待发消息，第 2 条触发 `BrokerError::Connection` | 第 1 条变 `published`；第 2 条 `attempts=1` 回 `pending`；第 3 条未触达 Broker、`attempts=0` 释放租约回 `pending` |
 | **单元测试（Rust）** | `OutboxRelay` 租约过期回收：`status='processing'` 且 `locked_until <= now` | 下一次 `claim_lease` 成功接管并发布 |
 | **单元测试（Rust）** | RabbitMQ 重试路由与头清洗：`retry_count=0/1/2/3`；原始头含 `cc`/`bcc`/`x-death` | 依次路由至 `retry.10s`、`retry.60s`、`retry.300s`、`agent.dlx / q.dead_letter`；转发头自动剥离旧路由与死亡头 |
-| **单元测试（Rust）** | `ResourceCleanupConsumer` 部分失败幂等：Milvus 成功但 MinIO 超时 | 不写入 `completed`；MinIO 恢复重试后仅清理剩余对象并标记 `completed`；再次重复投递返回 `DuplicateSkipped`（零外部调用） |
-| **集成测试（PG + RabbitMQ）** | `PgConsumedEventStore` 模拟消费者崩溃（留存过期 `processing` 行）后重投 | 租约到期后新消费者成功抢占并完成业务，更新为 `completed` |
-| **集成测试（GC + Maintenance）** | 造入超期 25h MinIO 孤儿文件、1h 新上传文件、35 天 `run_attempts`、15 天 `outbox_events`（2500 条），运行 `PeriodicMaintenanceRunner::run_once` | 仅删除 25h 孤儿与超期历史（分 3 批删完 2500 条 Outbox）；1h 新文件与 `system/*` 音色完好无损；单任务注入异常不中断其余任务 |
-| **故障注入与 E2E 验收** | 1. 停止 Milvus 后请求 `GET /health/ready`；<br>2. 向运行中 `gateway-server` 发送 `SIGTERM`；<br>3. 经 Host Caddy 验证 SSE 实时首帧与 `Last-Event-ID` 续传 | 1. 3s 内返回 `503` 且 `checks.milvus` 标红、其余 `ok`；<br>2. 5s 内完成在途请求收尾并退出码 0；<br>3. Caddy 无缓冲实时推帧，断线重连零丢帧 |
+| **单元测试（Rust）** | `handle_resource_cleanup` 部分失败幂等：Milvus 成功但 MinIO 超时 | 不写入 `completed`；MinIO 恢复重试后仅清理剩余对象并标记 `completed`；再次重复投递由 `run_idempotent` 跳过（零外部调用） |
+| **集成测试（PG + RabbitMQ）** | `PgOutboxStore` 模拟消费者崩溃（留存过期 `processing` 行）后重投 | 租约到期后新消费者成功抢占并完成业务，更新为 `completed` |
+| **故障注入与 E2E 验收** | 1. 启用知识库时停止 Milvus 后请求 `GET /health/ready`（关闭 `knowledge_entry` 时验证返回 `disabled`）；<br>2. 向运行中 `gateway-server` 发送 `SIGTERM`；<br>3. 经 Host Caddy 验证 SSE 实时首帧与 `Last-Event-ID` 续传 | 1. 启用知识库时 3s 内返回 `503` 且 `checks.milvus` 标红、其余 `ok`；关闭时返回 `200` 且 `milvus: "disabled"`；<br>2. 主动关闭长连接 SSE，在 `HTTP_GRACEFUL_DRAIN_SECS=6s` 内排空在途请求并退出码 0；<br>3. Caddy 无缓冲实时推帧，断线重连零丢帧 |

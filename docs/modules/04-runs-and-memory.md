@@ -25,6 +25,8 @@
 
 ### 1.3 对外提供的 Rust Trait / Service 接口
 
+> 以下签名为领域概念接口契约（文中 `IntentRouter`、`AgentLoop::resume_hitl`、`MemoryExtractWorker` 为概念角色名，现役代码落点分别位于 `crates/ai-runtime/src/graph/`、`crates/gateway-server/src/domains/chat/http/` 与 `crates/gateway-server/src/infra/rabbitmq_worker/consumers.rs::handle_memory_extract`）。
+
 #### (1) Agent 运行编排层（`crates/ai-runtime/src/graph/` + `crates/gateway-server/src/domains/chat/`）
 ```rust
 /// 运行尝试仓储 Trait（映射 conversation.run_attempts）
@@ -278,10 +280,10 @@ conversation.hitl_requests.status:
 
 ### 5.5 取消、超时、并发控制与零假回复红线
 - **真取消**：前端点击「停止」同时触发 `AbortController.abort()` 与 `POST /api/conversations/{id}/runs/{run_id}:cancel`；服务端立即置位 `AtomicBool`，中断上游 LLM 读取流、落盘已生成的部分正文（标注 `metadata.cancelled = true`）、将 `run_attempts` 置为 `cancelled` 并释放 `run:active:{thread_id}`。
-- **断线续传防重发**：前端 `sseStream.ts` 在收到 `run_started` 拿到 `run_id` 后，若发生网络闪断，重连目标**必须**切换为 `GET /api/chat/runs/{run_id}/events`（携带 `Last-Event-ID`），严禁重新 `POST messages:stream` 造成重复扣费与重复消息。
-- **超时与失联巡检**：单次 LLM 上游首包超时 30s、整轮总超时 180s；后台每 5 分钟执行 `recover_stale_running(30min)`，跳过仍在活跃注册表中的运行，将其余失联 `running` 尝试标记为 `error (STALE_RUN_RECOVERED)`。
+- **断线续传防重发**：前端 SSE 流（`frontend/src/shared/api/sse.ts` 与 `frontend/src/features/conversations/runtime/useChatStream.ts`）在收到 `run_started` 拿到 `run_id` 后，若发生网络闪断，重连目标**必须**切换为 `GET /api/chat/runs/{run_id}/events`（携带 `Last-Event-ID`），严禁重新 `POST messages:stream` 造成重复扣费与重复消息。
+- **超时与失联巡检**：单次 LLM 上游首包超时 30s、整轮总超时 180s；后台失联恢复会跳过仍在活跃注册表中的运行，将其余失联 `running` 尝试标记为 `error (STALE_RUN_RECOVERED)`。
 - **零假回复红线**：
-  1. 必须彻底移除 `http.rs` 中 `POST /api/approvals/{id}/decision` 的硬编码 `{"ok":true}` 桩。
+  1. 审批决策接口（`POST /api/approvals/{id}/decision`）必须真实落库状态机并驱动恢复执行，严禁硬编码 `{"ok":true}` 假桩（历史桩已彻底移除）。
   2. 上游返回 HTTP 4xx/5xx、空内容或网络断开时，向客户端发送明确 `error` 帧并将 `run_attempts` 记为 `error`，严禁伪造安抚性助手回复落库。
   3. 模型返回 `403` 免费额度耗尽时，标记 `model_catalog.models.quota_exhausted = true` 并向前端返回 `MODEL_QUOTA_EXHAUSTED`。
 

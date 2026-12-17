@@ -23,6 +23,8 @@
 
 ### 1.3 对外提供的 Rust Trait / Service 接口与跨模块依赖
 
+> 以下签名为领域概念接口契约，现役落点以 `crates/gateway-server/src/domains/models/` 实际实现为准。
+
 #### 对外暴露的核心 Trait 与 Service（位于 `crates/gateway-server/src/domains/models/` 与 `infra/llm.rs`）
 ```rust
 /// 1. 目录持久化抽象（PG 实现：PgModelCatalogStore；单测实现：InMemoryModelCatalogStore）

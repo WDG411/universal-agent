@@ -27,6 +27,8 @@
 
 ### 1.3 对外提供的 Rust Trait / Service 接口与跨模块依赖
 
+> 以下签名为领域概念接口契约，现役落点以 `crates/gateway-server/src/domains/console/` 实际实现为准。
+
 | 组件 | 定位 | 核心方法 / 职责 |
 | :--- | :--- | :--- |
 | `ConsoleStore`（trait） & `PgConsoleStore` | 控制台仓储抽象与 PostgreSQL 生产实现（`domains/console/pg/`） | 凭据 CRUD、角色/权限点/绑定 CRUD、系统设置读写、系统提示词版本化读写、公告 CRUD、发信邮箱池 CRUD、每日指标与大屏统计查询 |
@@ -71,7 +73,7 @@
    - `identity.permissions`：`code varchar(80) PK`、`description varchar(255)`、`created_at`。
    - `identity.role_permissions`：联合主键 `(role_code, permission_code)`。
    - `identity.user_roles`：联合主键 `(user_id, role_code)`，索引 `ix_user_roles_role (role_code)`。
-   - **增量迁移建议（`002_console_permissions.sql`）**：向 `identity.permissions` 与 `identity.role_permissions('admin', ...)` 补齐 `console:apis:read`、`console:apis:write`、`console:mail:read`、`console:mail:write` 四项历史权限点。
+   - **全量权限种子（已齐备于 `001_schema.sql`）**：`identity.permissions` 与 `identity.role_permissions('admin', ...)` 已包含 `console:apis:read`、`console:apis:write`、`console:mail:read`、`console:mail:write` 等全部 15 项权限点，与 `domains/console/http/mod.rs` 一致。
 3. **`identity.sessions`**（可撤销会话表）
    - 关键列：`id uuid PK`、`user_id bigint`、`ip_address inet`、`user_agent text`、`last_seen_at`、`expires_at`、`revoked_at`。
    - 控制台统计活跃会话依赖部分索引 `ix_sessions_owner_active_expires (user_id, expires_at DESC) WHERE revoked_at IS NULL`。
