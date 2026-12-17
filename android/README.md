@@ -25,6 +25,7 @@ com.agentreact.android
 │   ├── audio/
 │   │   ├── AudioRoute.kt              # 音频路由枚举（SPEAKER / EARPIECE / BLUETOOTH）
 │   │   ├── VoicePreviewPlayer.kt      # USAGE_MEDIA 音色试听播放器（全链路 IO 线程释放）
+│   │   ├── PstnRecordingPlayerController.kt # 全局单实例 PSTN 录音播放器（本地 LRU 缓存、拖动、±5s、1.0x~2.0x 倍速与时间轴联动）
 │   │   └── VoiceCallForegroundService.kt # 前台保活服务与 AndroidCallForegroundGuard
 │   └── update/
 │       ├── AppUpdater.kt              # 复用 AuthorizedHttpTransport + SseStreamClient 的版本检查/下载/安装器
@@ -44,30 +45,33 @@ com.agentreact.android
 │   ├── LiveKitAudioHelpers.kt         # LiveKit 音频路由与振幅计算辅助
 │   ├── AndroidCallForegroundGuard.kt  # 前台通话服务生命周期守卫
 │   ├── VoiceCallController.kt         # 显式不可变 9 态 CallSessionFsm 状态机（服务端权威驱动，纯 JVM 可测）
-│   ├── PstnCallCoordinator.kt         # PSTN 代打电话全生命周期状态协调器（准备确认单、蓝牙配对、外呼监看、提词、DTMF、接管）
+│   ├── PstnCallCoordinator.kt         # PSTN 代打电话草稿暂存（PstnSetupDraft）、外呼确认单与通话控制协调器
+│   ├── PstnAssetsController.kt        # PSTN 分身档案、常用联系人与场景模板 CRUD 控制器
+│   ├── PstnBridgeStatusController.kt  # PSTN 硬件通道状态与 60s 蓝牙配对倒计时控制器
 │   ├── PstnCallStateReducer.kt        # 纯函数 PSTN 通话状态归约器（含终态防串帧保护与结束原因中文化）
-│   ├── PstnCallSignalingParser.kt     # PSTN DataChannel 控制帧与状态事件解析器
+│   ├── PstnCallSignalingParser.kt     # PSTN DataChannel 控制帧、状态事件与 PstnSetupDraft 模型
 │   └── PstnLiveKitObserver.kt         # 基于 NoAudioHandler 的同机蓝牙防抢占监看房间订阅器
 └── ui/
     ├── auth/                          # LoginScreen（含注册入口与邮箱验证码流程）
-    ├── navigation/                    # AppShell（路由级局部 StateFlow 收集）、AppShellViewModel、SessionCoordinator、DrawerContent、PstnNavigationRoutes
-    ├── chat/                          # ChatStreamReducer（纯 JVM 归约器）、ChatViewModel、ChatWorkspaceScreen、ChatWelcomeStage、ChatInspectorDrawer、PstnTranscriptClassifier、PstnTranscriptItems
+    ├── navigation/                    # AppShell（顶层挂载 AppSnackbarHost 与 PstnCallReplaySheet）、AppShellRoutes、AppShellViewModel、SessionCoordinator、DrawerContent、PstnNavigationRoutes
+    ├── chat/                          # ChatStreamReducer（纯 JVM 归约器）、ChatViewModel、ChatWorkspaceScreen、ChatWelcomeStage、ChatInspectorDrawer、PstnTranscriptClassifier、PstnTranscriptItems（归档卡内嵌迷你播放器）
     ├── knowledge/                     # KnowledgeViewModel（KnowledgeDialogState）、KnowledgeScreen（受控开关关闭时全页面隐藏）
     ├── models/                        # ModelsViewModel（ModelsDialogState）、ModelsScreen
     ├── console/                       # ConsoleViewModel（ConsoleDialogState）、ConsoleScreen + tabs/ 8 个独立 Tab 文件（含 TtsTab）
-    ├── settings/                      # SettingsScreen（8 子页含 SettingsPstnSubPage、SettingsPstnDialogs、SettingsVoiceSubPage）、VoicePreviewController
-    ├── voice/                         # VoiceCallScreen、PstnCallSetupSheet、PstnCallMonitorOverlay、PstnAssetsCards、PstnPersonaEditorCard
-    └── theme/                         # Theme、FlClashComponents、FlDataTable、FeedbackComponents
+    ├── settings/                      # SettingsScreen（8 子页含 SettingsPstnSubPage、SettingsPstnDialogs [基于 FlFormSheet]、SettingsVoiceSubPage）、VoicePreviewController
+    ├── voice/                         # VoiceCallScreen、PstnCallSetupSheet、PstnGatewayStatusCard、PstnContactsPickerCard、PstnCallMonitorOverlay、PstnRecordingMiniPlayer、PstnCallReplaySheet、PstnAssetsCards、PstnPersonaEditorCard
+    └── theme/                         # Theme、FlClashComponents、FlDialogs（FlFormSheet/FlConfirmDialog/FlTagPill）、FlDataTable、FeedbackComponents（AppSnackbarHost/AppFeedbackController/LocalAppFeedback）
 ```
 
 ## `AppContainer` 依赖装配与单向数据流
 
-- **`AppContainer`（`di/AppContainer.kt`）** 在 `AppShellViewModel` 中创建并跨配置变更保活，统一管理 `PreferencesStore`、`livePrefs` 快照、`AuthorizedHttpTransport`、`SseStreamClient`、7 个领域 Repository、`DeviceContactsRepository`、`DeviceMediaRepository`、`AppUpdater`、`VoicePreviewPlayer`、`LiveKitVoiceTransport`、`AndroidCallForegroundGuard`、`VoiceCallController` 工厂以及 `PstnCallCoordinator`。
-- **单向状态流（UDF）与重组隔离**：
-  - `AppShell` 将各领域 `StateFlow` 下推至对应路由容器内局部收集，避免聊天流式输出或通话状态更新触发全应用顶层重组。
+- **`AppContainer`（`di/AppContainer.kt`）** 在 `AppShellViewModel` 中创建并跨配置变更保活，统一管理 `PreferencesStore`、`livePrefs` 快照、`AuthorizedHttpTransport`、`SseStreamClient`、7 个领域 Repository、`DeviceContactsRepository`、`DeviceMediaRepository`、`AppUpdater`、`VoicePreviewPlayer`、`PstnRecordingPlayerController`、`LiveKitVoiceTransport`、`AndroidCallForegroundGuard`、`VoiceCallController` 工厂以及 `PstnCallCoordinator`。
+- **单向状态流（UDF）、系统组件与重组隔离**：
+  - `AppShell` 通过 `AppShellRoutes` 将各领域 `StateFlow` 下推至对应路由容器内局部收集，避免聊天流式输出或通话状态更新触发全应用顶层重组。
   - 聊天页通过 `ChatViewModel` 暴露 `StateFlow<ChatUiState>` 与独立诊断流 `diagnosticTurnsByThread` / `liveStateJsonByThread`（仅在右侧 Inspector 打开时收集）；流式事件在 `Dispatchers.IO` 解码后经纯函数 `ChatStreamReducer.reduce(...)` 归约。
-  - 会话过期通过 `AuthorizedHttpTransport.sessionExpiredEvents: SharedFlow<Unit>` 由 `SessionCoordinator` 订阅并执行单一全量清场。
-  - 知识库、模型控制台、系统控制台各自拥有独立 ViewModel 与类型互斥的 `sealed interface *DialogState`，并通过共享 `FeedbackBanners`（常规提示 2.2s 自动消失、错误保留关闭按钮）统一交互反馈。
+  - 会话过期通过 `AuthorizedHttpTransport.sessionExpiredEvents: SharedFlow<Unit>` 由 `SessionCoordinator` 订阅并执行单一全量清场（含清空代打草稿与录音缓存）。
+  - **统一全局消息提示与系统弹窗**：`AppShell` 顶层挂载 Material 3 悬浮 `AppSnackbarHost` 并通过 `LocalAppFeedback` 下发，`FeedbackBanners` 自动桥接至此（零内联挤压抖动）；编辑表单与删除确认统一收口至 `FlFormSheet`（含 `imePadding()` 与未保存修改二次确认）、`FlConfirmDialog` 与 `FlTagPill`。
+  - **代打电话体验闭环**：`PstnSetupDraft` 持久暂存表单防误滑丢失（侧栏展示「代打电话 · 草稿」）；`PstnContactsPickerCard` 置顶打通软件常用通讯录（无需系统权限，选中自动切分身）并融合去重手机通讯录；对话内「通话归档」卡片与「最近代打记录」内嵌 `PstnRecordingMiniPlayer`，点击「边听边看」呼出 `PstnCallReplaySheet` 实现双端字幕高亮与点字跳音。
   - 受控开关联动：当后台 `knowledge_entry` 开关关闭时，设置页、聊天页、模型角色绑定与侧栏/附件抽屉自动隐藏知识库相关入口；当服务端切回无 PSTN 的主干版本（`/api/pstn/status` 返回 `404`）时，代打电话入口自动静默隐藏。
 
 ## 核心网络与纯 LiveKit WebRTC 语音协议契约

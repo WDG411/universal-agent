@@ -11,10 +11,10 @@
 ```text
 android/app/src/main/java/com/agentreact/android/
 ├── di/             # AppContainer：统一装配存储、网络、7 个领域 Repository、通讯录、媒体与 LiveKit/PSTN 协调器
-├── core/           # network（AuthorizedHttpTransport/SseStreamClient/PreferencesStore）、contacts、media、audio、update
+├── core/           # network（AuthorizedHttpTransport/SseStreamClient/PreferencesStore）、contacts、media、audio（VoicePreviewPlayer/PstnRecordingPlayerController）、update
 ├── data/repository/ # 7 个领域 Repository（Auth / Chat / Knowledge / ModelConsole / AdminConsole / VoiceConfig / PstnCall）
-├── voice/          # VoiceTransport、VoiceSignalingCodec、LiveKitVoiceTransport、VoiceCallController、PstnCallCoordinator、PstnCallStateReducer、PstnLiveKitObserver
-└── ui/             # Jetpack Compose + Material 3 页面、ViewModel 与主题组件
+├── voice/          # VoiceTransport、VoiceSignalingCodec、LiveKitVoiceTransport、VoiceCallController、PstnCallCoordinator（+ PstnAssetsController / PstnBridgeStatusController）、PstnCallStateReducer、PstnLiveKitObserver
+└── ui/             # Jetpack Compose + Material 3 页面、ViewModel 与主题系统组件（AppSnackbarHost / FlDialogs / FlDataTable）
 ```
 
 ### 架构与语音红线
@@ -27,7 +27,8 @@ android/app/src/main/java/com/agentreact/android/
    - `CallSessionFsm` 保持 9 态不可变模型（`OFF` / `CONNECTING` / `RECONNECTING` / `MUTED` / `LISTENING_IDLE` / `LISTENING_ACTIVE` / `THINKING` / `SPEAKING` / `SOFT_PAUSED`），配合 `VoiceTurnGate` 以 `turn_start` / `turn_done` 串帧门控。
    - `LocalAmplitudeProcessor` 仅负责光球振幅显示；`userSpeaking` 的唯一真相源必须是服务端 `VadState`。
    - 服务端双路精修（Silero VAD v5 + 后台流式 Paraformer + SenseVoiceSmall）不推草稿字幕；下行 TTS 严禁静默跨音色/跨引擎回退。
-   - PSTN 代打电话监看端必须使用 `PstnLiveKitObserver`（`NoAudioHandler`，默认静音看双端字幕，不抢占蓝牙 SCO），并通过 `PstnCallStateReducer` 丢弃终态后的延迟残余帧；服务端对 `/api/pstn/status` 返回 `404` 时静默降级隐藏入口。
+   - PSTN 代打电话监看端必须使用 `PstnLiveKitObserver`（`NoAudioHandler`，默认静音看双端字幕，不抢占蓝牙 SCO），并通过 `PstnCallStateReducer` 丢弃终态后的延迟残余帧；服务端对 `/api/pstn/status` 返回 `404` 时静默降级隐藏入口；填写表单通过 `PstnSetupDraft` 持久暂存防误滑丢失，通讯录优先融合软件常用通讯录与系统通讯录（`PstnContactsPickerCard`），归档卡片与最近通话内嵌 `PstnRecordingMiniPlayer` 并支持 `PstnCallReplaySheet` 录音+字幕时间轴联动点字跳音。
+   - **统一系统反馈与表单组件**：全部异步成功/报错提示通过 `LocalAppFeedback` → 全局悬浮 Material 3 `AppSnackbarHost` 呈现（零内联横幅挤压）；复杂编辑表单优先使用 `FlFormSheet`（内置 `imePadding()` 与未保存修改二次确认），破坏性删除确认统一使用 `FlConfirmDialog`。
 4. **纯 JVM 可测性**：信令编解码（`VoiceSignalingCodec` / `PstnCallSignalingParser`）、状态机（`VoiceCallController` / `PstnCallStateReducer`）、聊天归约器（`ChatStreamReducer`）、附件编排等核心逻辑保持无 Android 框架强依赖，确保 `./gradlew testDebugUnitTest` 快速稳定运行。
 5. **敏感信息保护**：严禁在代码、日志或文档中写入真实服务器用户名、明文密码、签名口令或 Token（统一使用 `$HOME` 与环境变量 / CI Secrets 名称）。
 
