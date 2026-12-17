@@ -29,7 +29,7 @@ com.agentreact.android
 │   │   ├── PstnRecordingPlayerController.kt # 全局单实例 PSTN 录音播放器（本地 LRU 缓存、拖动、±5s、1.0x~2.0x 倍速与时间轴联动）
 │   │   └── VoiceCallForegroundService.kt # 前台保活服务与 AndroidCallForegroundGuard
 │   └── update/
-│       ├── AppUpdater.kt              # 复用 AuthorizedHttpTransport + SseStreamClient 的版本检查/下载/安装器
+│       ├── AppUpdater.kt              # 复用 AuthorizedHttpTransport + SseStreamClient 的版本检查/下载/安装器（后端已最新时不回落 GitHub 匿名 API）
 │       └── AppUpdateCoordinator.kt    # 单一 StateFlow<UpdateState> 自动更新协调器
 ├── data/repository/
 │   ├── AuthRepository.kt              # 登录、账号注册与邮箱验证码、Refresh Cookie 提取、POST /api/auth/logout 吊销与落盘事务
@@ -38,7 +38,7 @@ com.agentreact.android
 │   ├── ModelConsoleRepository.kt      # 模型目录、平台/模型/默认职责管理（/api/models/set-role）与百炼目录导入
 │   ├── AdminConsoleRepository.kt      # 数据大屏、用户、角色、接口、提示词、邮箱、公告、本地 TTS 引擎管理接口
 │   ├── VoiceConfigRepository.kt       # 语音配置拉取与只读音色可用性校验（禁止静默回退）、试听音频拉取
-│   └── PstnCallRepository.kt          # 代打电话状态、分身档案、常用联系人、场景模板、外呼确认单与通话控制接口
+│   └── PstnCallRepository.kt          # 代打电话状态、分身档案、常用联系人、场景模板、外呼确认单、通话控制（takeover release_sco=false）与 /api/voice/transcribe 耳语转写接口
 ├── voice/
 │   ├── VoiceTransport.kt              # VoiceTransport / CallForegroundGuard 端口契约与下行事件模型
 │   ├── VoiceSignalingCodec.kt         # 纯 JVM DataChannel Proto3 oneof JSON 信令编解码与 VoiceTurnGate turn_id 串帧门控
@@ -93,7 +93,7 @@ com.agentreact.android
      - `LocalAmplitudeProcessor` **仅负责本地光球振幅动画**，不参与说话状态或打断判定；服务端下行的 `vad_state`（`VadState`）是 `userSpeaking` 的唯一真相源。
      - `VoiceTurnGate` 基于 `turn_start` / `turn_done` 与 `turn_id` 执行线程安全串帧门控：在打断后丢弃旧轮次残余事件，直至新一轮 `turn_start` 到来。
    - **全量 DataChannel 信令集**：
-     - **上行信令（共 9 种）**：`session_start`（通话中热更新音色/语速/知识库）、`text_turn`、`interrupt`、`speech_end`、`call_active`、`human_takeover`、`send_dtmf`、`whisper_hint`、`hangup_call`。
+     - **上行信令（协议 9 种，客户端实际发送 8 种）**：`session_start`（通话中热更新音色/语速/知识库）、`text_turn`、`interrupt`、`speech_end`、`call_active`、`human_takeover`（固定 `release_sco = false`）、`whisper_hint`、`hangup_call`（手动 `send_dtmf` 拨号盘已移除，IVR 按键由服务端 LLM `[DTMF:X]` 自动下发）。
      - **下行信令（共 13 种）**：`session_ready`、`vad_state`、`turn_start`、`transcript_partial`、`transcript_final`、`soft_pause`、`hard_cancel`、`resume_playback`、`assistant_token`、`turn_done`（含 `ttfa_ms` / `e2e_ms`）、`error`（含 `code`，收到 `SESSION_REVOKED` 时立即触发全局会话过期清场）、`call_state`、`dtmf_sent`。
 
 ## 本地开发与单元测试

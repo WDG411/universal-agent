@@ -158,10 +158,6 @@ class PstnLiveKitObserver(
         setTakeoverAudioActive(active)
     }
 
-    override fun sendDtmf(digits: String) {
-        publishJson(PstnCallSignalingParser.encodeDtmf(digits))
-    }
-
     override fun sendWhisper(text: String, speakNow: Boolean) {
         publishJson(PstnCallSignalingParser.encodeWhisper(text, speakNow))
     }

@@ -306,7 +306,6 @@ class PstnCallCoordinator(
                         isTranscribingWhisper = false,
                         elapsedSeconds = 0,
                         captions = emptyList(),
-                        dtmfHistory = emptyList(),
                         error = null,
                     ),
                 )
@@ -364,22 +363,6 @@ class PstnCallCoordinator(
                 throw err
             } catch (err: Exception) {
                 updateUi { it.copy(error = err.message ?: "切换接管状态失败") }
-            }
-        }
-    }
-
-    fun sendDtmfDigit(digit: String) {
-        val snap = _state.value
-        val callId = snap.activeCallId ?: return
-        if (PstnCallStateReducer.isTerminalPhase(snap.callPhase)) return
-        scope.launch {
-            try {
-                repository.sendDtmf(callId, digit)
-                observerTransport.sendDtmf(digit)
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Exception) {
-                updateUi { it.copy(error = err.message ?: "发送按键失败") }
             }
         }
     }

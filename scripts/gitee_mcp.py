@@ -620,17 +620,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_rm.add_argument("--title", required=True)
     p_rm.add_argument("--body", default="")
     p_rm.add_argument("--body-file")
-    p_rm.add_argument(
-        "--deploy",
-        default="auto",
-        help=f"部署指令（默认 auto；允许: {', '.join(DEPLOY_ALLOWED_ACTIONS)}；多动作用逗号分隔，auto/skip 只能单独使用）",
-    )
-    p_rm.add_argument(
-        "--merge-method",
-        default="merge",
-        choices=["merge", "squash", "rebase"],
-        help="合并方式（Deploy Protocol v1 固定为 merge）",
-    )
+    p_rm.add_argument("--deploy", default="auto", help=f"部署指令（默认 auto；允许: {', '.join(DEPLOY_ALLOWED_ACTIONS)}）")
+    p_rm.add_argument("--merge-method", default="merge", choices=["merge", "squash", "rebase"], help="合并方式（固定为 merge）")
     p_rm.add_argument("--no-merge", action="store_true")
     p_rm.add_argument("--dry-run", action="store_true")
     p_rm.set_defaults(func=cmd_release_main)

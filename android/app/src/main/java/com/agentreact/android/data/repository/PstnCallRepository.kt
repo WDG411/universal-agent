@@ -13,7 +13,6 @@ import com.agentreact.android.core.network.PstnContact
 import com.agentreact.android.core.network.PstnContactSaveRequest
 import com.agentreact.android.core.network.PstnDeleteIdRequest
 import com.agentreact.android.core.network.PstnDriverStatus
-import com.agentreact.android.core.network.PstnDtmfRequest
 import com.agentreact.android.core.network.PstnHangupRequest
 import com.agentreact.android.core.network.PstnPersona
 import com.agentreact.android.core.network.PstnPersonaSaveRequest
@@ -225,7 +224,7 @@ class PstnCallRepository(
     suspend fun setTakeover(
         callId: String,
         active: Boolean,
-        releaseSco: Boolean = true,
+        releaseSco: Boolean = false,
     ) {
         try {
             transport.postNoContent(
@@ -248,17 +247,6 @@ class PstnCallRepository(
         )
     } catch (err: IOException) {
         throw IOException(extractErrorMessage(err), err)
-    }
-
-    suspend fun sendDtmf(callId: String, digits: String) {
-        try {
-            transport.postNoContent(
-                path = "/pstn/calls/dtmf",
-                body = PstnDtmfRequest(callId = callId, digits = digits),
-            )
-        } catch (err: IOException) {
-            throw IOException(extractErrorMessage(err), err)
-        }
     }
 
     suspend fun sendWhisper(callId: String, text: String, speakNow: Boolean = false) {

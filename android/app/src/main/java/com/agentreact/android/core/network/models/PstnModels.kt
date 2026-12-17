@@ -235,7 +235,7 @@ data class PstnCallStartResponse(
 data class PstnTakeoverRequest(
     @SerialName("call_id") val callId: String,
     val active: Boolean,
-    @SerialName("release_sco") val releaseSco: Boolean = true,
+    @SerialName("release_sco") val releaseSco: Boolean = false,
 )
 
 @Serializable
@@ -250,12 +250,6 @@ data class VoiceTranscribeResponse(
     val emotion: String = "",
     @SerialName("duration_ms") val durationMs: Long = 0L,
     @SerialName("asr_ms") val asrMs: Long = 0L,
-)
-
-@Serializable
-data class PstnDtmfRequest(
-    @SerialName("call_id") val callId: String,
-    val digits: String,
 )
 
 @Serializable

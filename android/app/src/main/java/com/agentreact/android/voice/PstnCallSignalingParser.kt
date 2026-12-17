@@ -117,7 +117,6 @@ data class PstnMonitorUiState(
     val isTranscribingWhisper: Boolean = false,
     val elapsedSeconds: Int = 0,
     val captions: List<PstnCaptionLine> = emptyList(),
-    val dtmfHistory: List<String> = emptyList(),
     val error: String? = null,
 ) {
     val isCallOverlayVisible: Boolean
@@ -133,7 +132,6 @@ interface PstnObserverTransport {
         onEvent: (PstnObserverEvent) -> Unit,
     )
     fun sendTakeover(active: Boolean, releaseSco: Boolean = false)
-    fun sendDtmf(digits: String)
     fun sendWhisper(text: String, speakNow: Boolean = false)
     fun sendHangup(reason: String = "user_hangup")
     fun setMonitorAudioEnabled(enabled: Boolean)
@@ -151,11 +149,6 @@ object PstnCallSignalingParser {
         put("type", JsonPrimitive("human_takeover"))
         put("active", JsonPrimitive(active))
         put("release_sco", JsonPrimitive(releaseSco))
-    }
-
-    fun encodeDtmf(digits: String): JsonObject = buildJsonObject {
-        put("type", JsonPrimitive("send_dtmf"))
-        put("digits", JsonPrimitive(digits))
     }
 
     fun encodeWhisper(text: String, speakNow: Boolean = false): JsonObject = buildJsonObject {

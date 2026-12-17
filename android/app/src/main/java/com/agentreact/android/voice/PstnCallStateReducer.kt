@@ -26,7 +26,6 @@ data class PstnReduceResult(
 
 object PstnCallStateReducer {
     private const val MAX_CAPTIONS = 40
-    private const val MAX_DTMF_HISTORY = 12
 
     fun isTerminalPhase(phase: String): Boolean =
         phase == "ended" || phase == "failed" || phase == "idle"
@@ -86,16 +85,7 @@ object PstnCallStateReducer {
                 }
             }
 
-            is PstnObserverEvent.DtmfSent -> {
-                if (isTerminalPhase(phase)) return PstnReduceResult(current)
-                PstnReduceResult(
-                    state = current.copy(
-                        ui = current.ui.copy(
-                            dtmfHistory = (current.ui.dtmfHistory + event.digit).takeLast(MAX_DTMF_HISTORY),
-                        ),
-                    ),
-                )
-            }
+            is PstnObserverEvent.DtmfSent -> PstnReduceResult(current)
 
             is PstnObserverEvent.WhisperAck -> {
                 if (isTerminalPhase(phase)) return PstnReduceResult(current)
