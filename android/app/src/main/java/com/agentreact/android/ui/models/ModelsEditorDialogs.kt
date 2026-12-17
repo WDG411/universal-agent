@@ -8,10 +8,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -25,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.network.ModelConsoleResponse
 import com.agentreact.android.core.network.ModelViewItem
@@ -142,8 +148,11 @@ private fun PlatformEditorDialog(
             initial?.baseUrl ?: providers.firstOrNull { it.name == defaultProvider }?.defaultBaseUrl.orEmpty(),
         )
     }
-    var apiKey by remember(initial) { mutableStateOf("") }
-    var clearKey by remember(initial) { mutableStateOf(false) }
+    val initialApiKey = remember(initial?.id, initial?.apiKey) { initial?.apiKey.orEmpty() }
+    var apiKey by remember(initial?.id, initialApiKey) { mutableStateOf(initialApiKey) }
+    var showApiKey by remember(initial?.id) { mutableStateOf(false) }
+    var clearKey by remember(initial?.id) { mutableStateOf(false) }
+    val apiKeyDirty = initial == null || apiKey != initialApiKey
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -201,9 +210,22 @@ private fun PlatformEditorDialog(
                         apiKey = it
                         if (it.isNotBlank()) clearKey = false
                     },
-                    label = { Text(if (initial?.hasApiKey == true) "API Key（留空保留现有密钥）" else "API Key") },
+                    label = { Text("API Key") },
+                    placeholder = { Text(if (initial?.hasApiKey == true) "点击右侧眼睛查看已保存的 API Key" else "填写平台 API Key") },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    enabled = !clearKey,
+                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { showApiKey = !showApiKey },
+                            enabled = apiKey.isNotEmpty() && !clearKey,
+                        ) {
+                            Icon(
+                                imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showApiKey) "隐藏 API Key" else "显示 API Key",
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (initial?.hasApiKey == true) {
@@ -217,7 +239,10 @@ private fun PlatformEditorDialog(
         confirmButton = {
             Button(
                 enabled = !busy && name.isNotBlank(),
-                onClick = { onSave(name, provider, baseUrl, apiKey, clearKey) },
+                onClick = {
+                    val keyToSubmit = if (clearKey) null else if (apiKeyDirty) apiKey else null
+                    onSave(name, provider, baseUrl, keyToSubmit, clearKey)
+                },
             ) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },

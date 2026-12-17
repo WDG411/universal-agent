@@ -57,11 +57,12 @@ internal fun EditUserDialog(
     val initialRole = remember(user) {
         user.role.ifBlank { user.roles.firstOrNull().orEmpty() }.ifBlank { "user" }
     }
+    val initialPassword = remember(user.id, user.password) { user.password.orEmpty() }
     var username by remember(user.id) { mutableStateOf(user.username) }
     var email by remember(user.id) { mutableStateOf(user.email) }
     var roleCode by remember(user.id) { mutableStateOf(initialRole) }
     var active by remember(user.id) { mutableStateOf(user.status == "active") }
-    var password by remember(user.id) { mutableStateOf("") }
+    var password by remember(user.id, initialPassword) { mutableStateOf(initialPassword) }
     var showPassword by remember(user.id) { mutableStateOf(false) }
 
     val roleOptions = remember(availableRoles, initialRole) {
@@ -72,8 +73,9 @@ internal fun EditUserDialog(
         base
     }
     val isSelf = user.id == currentUserId
+    val passwordDirty = password != initialPassword
     val trimmedPwd = password.trim()
-    val pwdInvalid = trimmedPwd.isNotEmpty() && trimmedPwd.length < 6
+    val pwdInvalid = passwordDirty && trimmedPwd.isNotEmpty() && trimmedPwd.length < 6
     val canSave = username.trim().length >= 2 &&
         email.trim().length >= 5 &&
         roleCode.trim().length >= 2 &&
@@ -136,8 +138,8 @@ internal fun EditUserDialog(
                     value = password,
                     onValueChange = { password = it },
                     singleLine = true,
-                    label = { Text("重置密码（可选）") },
-                    placeholder = { Text("留空则保持原密码不变") },
+                    label = { Text("登录密码") },
+                    placeholder = { Text(if (initialPassword.isNotEmpty()) "点击右侧眼睛查看原密码，直接修改可重置" else "输入新密码（至少 6 位）") },
                     isError = pwdInvalid,
                     supportingText = if (pwdInvalid) {
                         { Text("新密码至少 6 位") }
@@ -186,7 +188,7 @@ internal fun EditUserDialog(
                         email,
                         roleCode,
                         if (active) "active" else "disabled",
-                        trimmedPwd.ifEmpty { null },
+                        if (passwordDirty) trimmedPwd.ifEmpty { null } else null,
                     )
                 },
             ) { Text("保存") }
@@ -347,17 +349,19 @@ internal fun MailAccountEditorDialog(
         priority: Int,
     ) -> Unit,
 ) {
+    val initialPassword = remember(editing?.id, editing?.password) { editing?.password.orEmpty() }
     var name by remember(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
     var smtpHost by remember(editing?.id) { mutableStateOf(editing?.smtpHost.orEmpty()) }
     var smtpPortText by remember(editing?.id) { mutableStateOf((editing?.smtpPort ?: 465).toString()) }
     var useTls by remember(editing?.id) { mutableStateOf(editing?.useTls ?: true) }
     var username by remember(editing?.id) { mutableStateOf(editing?.username.orEmpty()) }
-    var password by remember(editing?.id) { mutableStateOf("") }
+    var password by remember(editing?.id, initialPassword) { mutableStateOf(initialPassword) }
     var showPassword by remember(editing?.id) { mutableStateOf(false) }
     var fromEmail by remember(editing?.id) { mutableStateOf(editing?.fromEmail.orEmpty()) }
     var fromName by remember(editing?.id) { mutableStateOf(editing?.fromName?.ifBlank { "Universal Agent" } ?: "Universal Agent") }
     var priorityText by remember(editing?.id) { mutableStateOf((editing?.priority ?: 100).toString()) }
     var enabled by remember(editing?.id) { mutableStateOf(editing?.enabled ?: true) }
+    val passwordDirty = editing == null || password != initialPassword
 
     val parsedPort = smtpPortText.trim().toIntOrNull()
     val parsedPriority = priorityText.trim().toIntOrNull()
@@ -415,8 +419,8 @@ internal fun MailAccountEditorDialog(
                     value = password,
                     onValueChange = { password = it },
                     singleLine = true,
-                    label = { Text(if (editing == null) "SMTP 密码 / 授权码" else "SMTP 密码（留空不改）") },
-                    placeholder = { Text(if (editing == null) "必填" else "留空则保留原密码") },
+                    label = { Text("SMTP 密码 / 授权码") },
+                    placeholder = { Text(if (editing == null) "必填" else "点击右侧眼睛查看已保存密码") },
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
                         IconButton(onClick = { showPassword = !showPassword }) {
@@ -482,7 +486,7 @@ internal fun MailAccountEditorDialog(
                         parsedPort ?: 465,
                         useTls,
                         username,
-                        password.trim().ifEmpty { null },
+                        if (passwordDirty) password.trim().ifEmpty { null } else null,
                         fromEmail,
                         fromName,
                         enabled,

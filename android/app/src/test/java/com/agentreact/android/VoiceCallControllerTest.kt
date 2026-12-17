@@ -244,8 +244,9 @@ class VoiceCallControllerTest {
         assertTrue(controller.state.value.muted)
         assertEquals(CallVisualState.CONNECTING, controller.state.value.visualState)
 
-        // 连接建立后落入 MUTED
+        // 连接建立并收到服务端 SessionReady 后落入 MUTED
         transport.emit(VoiceTransportEvent.Connected)
+        transport.emit(VoiceTransportEvent.SessionReady(sessionId = "sess-priority", outputSampleRate = 24_000))
         advanceUntilIdle()
         assertEquals(CallVisualState.MUTED, controller.state.value.visualState)
 
@@ -288,6 +289,7 @@ class VoiceCallControllerTest {
         controller.startCall("thread-guards")
         advanceUntilIdle()
         transport.emit(VoiceTransportEvent.Connected)
+        transport.emit(VoiceTransportEvent.SessionReady(sessionId = "sess-guards", outputSampleRate = 24_000))
         advanceUntilIdle()
         assertEquals(CallVisualState.LISTENING_IDLE, controller.state.value.visualState)
 
@@ -324,6 +326,7 @@ class VoiceCallControllerTest {
         controller.startCall("thread-amp")
         advanceUntilIdle()
         transport.emit(VoiceTransportEvent.Connected)
+        transport.emit(VoiceTransportEvent.SessionReady(sessionId = "sess-amp", outputSampleRate = 24_000))
         advanceUntilIdle()
 
         nowMs += 100L
@@ -360,6 +363,7 @@ class VoiceCallControllerTest {
         controller.startCall("thread-disconnect")
         advanceUntilIdle()
         transport.emit(VoiceTransportEvent.Connected)
+        transport.emit(VoiceTransportEvent.SessionReady(sessionId = "sess-disconnect", outputSampleRate = 24_000))
         transport.emit(VoiceTransportEvent.Transcript("测试断连"))
         transport.emit(VoiceTransportEvent.RemoteSpeakingChanged(true))
         advanceUntilIdle()
@@ -377,5 +381,30 @@ class VoiceCallControllerTest {
         assertEquals(1, guard.stopCount)
         assertEquals(1, transport.closeCount)
         assertEquals("LiveKit WebRTC 连接已断开", controller.state.value.error)
+    }
+
+    @Test
+    fun `missing SessionReady times out with error instead of faking listening state`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val transport = FakeVoiceTransport()
+        val guard = FakeForegroundGuard()
+        val controller = VoiceCallController(
+            voiceTransport = transport,
+            foregroundGuard = guard,
+            prefsProvider = { AppPreferences() },
+            ensureThreadId = { "thread-timeout" },
+            dispatcher = dispatcher,
+        )
+
+        controller.startCall("thread-timeout")
+        advanceUntilIdle()
+        transport.emit(VoiceTransportEvent.Connected)
+        advanceUntilIdle()
+
+        assertFalse(controller.state.value.active)
+        assertEquals(CallVisualState.OFF, controller.state.value.visualState)
+        assertTrue(controller.state.value.error?.contains("超时") == true)
+        assertEquals(1, guard.stopCount)
+        assertEquals(1, transport.closeCount)
     }
 }

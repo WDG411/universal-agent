@@ -13,9 +13,9 @@ com.agentreact.android
 ├── core/
 │   ├── network/
 │   │   ├── AuthorizedHttpTransport.kt # 可注入 OkHttpClient/Json、IPv6 优先 DNS、协程取消绑定、单飞 401 双令牌刷新锁、SharedFlow 过期广播
-│   │   ├── SecretTransport.kt         # 服务端公钥加密（RSA-OAEP / AES-GCM）密文传输协议
+│   │   ├── SecretTransport.kt         # SEC-02 三段点分混合信封（RSA-OAEP / AES-GCM，enc:v1:<ek>.<iv>.<ct>，兼容历史 JSON）严格 Fail-Closed 解密
 │   │   ├── SseStreamClient.kt         # 统一 SSE 帧解析、多行 data 拼接、流尾刷新、取消绑定与指数退避重连
-│   │   ├── PreferencesStore.kt        # DataStore 偏好 + Android Keystore AES-GCM 令牌加密（进程内 SecretKey 缓存）
+│   │   ├── PreferencesStore.kt        # DataStore 偏好（含每会话挂载知识库持久化）+ Android Keystore AES-GCM 令牌加密（进程内 SecretKey 缓存）
 │   │   └── models/                    # 按业务域拆分（Auth / Chat / Knowledge / ModelConsole / AdminConsole / Voice / Pstn）
 │   ├── contacts/
 │   │   └── DeviceContactsRepository.kt # 系统通讯录检索与号码规范化（供代打电话选号）
@@ -70,7 +70,7 @@ com.agentreact.android
   - `AppShell` 通过 `AppShellRoutes` 将各领域 `StateFlow` 下推至对应路由容器内局部收集，避免聊天流式输出或通话状态更新触发全应用顶层重组。
   - 聊天页通过 `ChatViewModel` 暴露 `StateFlow<ChatUiState>` 与独立诊断流 `diagnosticTurnsByThread` / `liveStateJsonByThread`（仅在右侧 Inspector 打开时收集）；流式事件在 `Dispatchers.IO` 解码后经纯函数 `ChatStreamReducer.reduce(...)` 归约。
   - 会话过期通过 `AuthorizedHttpTransport.sessionExpiredEvents: SharedFlow<Unit>` 由 `SessionCoordinator` 订阅并执行单一全量清场（含清空代打草稿与录音缓存）。
-  - **统一全局顶部消息提示与系统弹窗**：`AppShell` 与各 `ModalBottomSheet`（`FlFormSheet` / `PstnCallSetupSheet` / `PstnCallReplaySheet`）顶部挂载 Material 3 悬浮 `AppMessageHost` 并通过 `LocalAppFeedback` + `AppFeedbackController.hostStack` 多窗口宿主栈协调（仅最顶层窗口顶部展示、支持上滑关闭、`FeedbackBanners` 自动桥接、零内联挤压抖动）；编辑表单与删除/退出确认统一收口至 `FlFormSheet`（含 `imePadding()` 与未保存修改二次确认）、`FlConfirmDialog` 与 `FlTagPill`。
+  - **统一全局顶部消息提示、凭据回显与系统弹窗**：`AppShell` 与各 `ModalBottomSheet`（`FlFormSheet` / `PstnCallSetupSheet` / `PstnCallReplaySheet`）顶部挂载居中自适应圆胶囊 `AppMessageHost`（浅色高光白 / 深色炭灰微描边、语义微光圆形徽章、弹簧缩放动效、上滑关闭、`hostStack` 多窗口协调、`FeedbackBanners` 自动桥接）；模型平台 API Key、用户密码与 SMTP 密码全链路经 SEC-02 解密回显（默认实心圆密码掩码 + 眼睛明文切换，未修改不误提交）；编辑表单与删除/退出确认统一收口至 `FlFormSheet`（含 `imePadding()` 与未保存修改二次确认）、`FlConfirmDialog` 与 `FlTagPill`。
   - **代打电话体验闭环**：`PstnSetupDraft` 持久暂存表单防误滑丢失（侧栏展示「代打电话 · 草稿」）；`PstnContactsPickerCard` 置顶打通软件常用通讯录（无需系统权限，选中自动切分身）并融合去重手机通讯录；对话内「通话归档」卡片与「最近代打记录」内嵌 `PstnRecordingMiniPlayer`，点击「边听边看」呼出 `PstnCallReplaySheet` 实现双端字幕高亮与点字跳音。
   - 受控开关联动：当后台 `knowledge_entry` 开关关闭时，设置页、聊天页、模型角色绑定与侧栏/附件抽屉自动隐藏知识库相关入口；当服务端未启用 PSTN 能力（`/api/pstn/status` 返回 `404`）时，代打电话入口自动静默隐藏。
 

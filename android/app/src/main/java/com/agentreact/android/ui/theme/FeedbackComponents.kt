@@ -1,16 +1,22 @@
 package com.agentreact.android.ui.theme
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,11 +25,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.PriorityHigh
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +53,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -249,46 +260,65 @@ fun AppMessageHost(
 
     val baseModifier = if (applySystemBarPadding) {
         modifier
+            .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(horizontal = 20.dp, vertical = 10.dp)
     } else {
-        modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 8.dp)
     }
 
-    AnimatedVisibility(
-        visible = activeMessage != null,
-        enter = slideInVertically(
-            animationSpec = tween(
-                durationMillis = AppMotion.SurfaceEnterMs,
-                easing = AppMotion.SurfaceEnterEasing,
-            ),
-            initialOffsetY = { fullHeight -> -fullHeight - 24 },
-        ) + fadeIn(
-            animationSpec = tween(
-                durationMillis = AppMotion.SurfaceEnterMs,
-                easing = AppMotion.SurfaceEnterEasing,
-            ),
-        ),
-        exit = slideOutVertically(
-            animationSpec = tween(
-                durationMillis = AppMotion.SurfaceExitMs,
-                easing = AppMotion.SurfaceExitEasing,
-            ),
-            targetOffsetY = { fullHeight -> -fullHeight - 24 },
-        ) + fadeOut(
-            animationSpec = tween(
-                durationMillis = AppMotion.SurfaceExitMs,
-                easing = AppMotion.SurfaceExitEasing,
-            ),
-        ),
+    Box(
         modifier = baseModifier.zIndex(10f),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        val item = renderedMessage ?: return@AnimatedVisibility
-        AppMessageBannerCard(
-            item = item,
-            onAction = { controller.performAction(item.id) },
-            onDismiss = controller::dismiss,
-        )
+        AnimatedVisibility(
+            visible = activeMessage != null,
+            enter = slideInVertically(
+                animationSpec = spring(
+                    dampingRatio = 0.78f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                initialOffsetY = { fullHeight -> -fullHeight - 28 },
+            ) + scaleIn(
+                initialScale = 0.92f,
+                animationSpec = spring(
+                    dampingRatio = 0.82f,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+            ) + fadeIn(
+                animationSpec = tween(
+                    durationMillis = AppMotion.SurfaceEnterMs,
+                    easing = AppMotion.SurfaceEnterEasing,
+                ),
+            ),
+            exit = slideOutVertically(
+                animationSpec = tween(
+                    durationMillis = AppMotion.SurfaceExitMs,
+                    easing = AppMotion.SurfaceExitEasing,
+                ),
+                targetOffsetY = { fullHeight -> -fullHeight - 24 },
+            ) + scaleOut(
+                targetScale = 0.94f,
+                animationSpec = tween(
+                    durationMillis = AppMotion.SurfaceExitMs,
+                    easing = AppMotion.SurfaceExitEasing,
+                ),
+            ) + fadeOut(
+                animationSpec = tween(
+                    durationMillis = AppMotion.SurfaceExitMs,
+                    easing = AppMotion.SurfaceExitEasing,
+                ),
+            ),
+        ) {
+            val item = renderedMessage ?: return@AnimatedVisibility
+            AppMessageBannerCard(
+                item = item,
+                onAction = { controller.performAction(item.id) },
+                onDismiss = controller::dismiss,
+            )
+        }
     }
 }
 
@@ -298,49 +328,46 @@ private fun AppMessageBannerCard(
     onAction: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val isError = item.tone == AppFeedbackTone.ERROR
-    val containerColor = if (isError) {
-        MaterialTheme.colorScheme.errorContainer
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val containerColor = if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.96f)
     } else {
-        MaterialTheme.colorScheme.inverseSurface
+        Color(0xFFFCFCFD).copy(alpha = 0.97f)
     }
-    val contentColor = if (isError) {
-        MaterialTheme.colorScheme.onErrorContainer
-    } else {
-        MaterialTheme.colorScheme.inverseOnSurface
+    val contentColor = MaterialTheme.colorScheme.onSurface
+    val accentColor = when (item.tone) {
+        AppFeedbackTone.SUCCESS -> if (isDark) Color(0xFF34D399) else Color(0xFF10B981)
+        AppFeedbackTone.INFO -> MaterialTheme.colorScheme.primary
+        AppFeedbackTone.ERROR -> MaterialTheme.colorScheme.error
+    }
+    val badgeBgColor = accentColor.copy(alpha = if (isDark) 0.20f else 0.12f)
+    val borderColor = when (item.tone) {
+        AppFeedbackTone.ERROR -> accentColor.copy(alpha = if (isDark) 0.42f else 0.30f)
+        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.60f)
     }
     val icon = when (item.tone) {
-        AppFeedbackTone.SUCCESS -> Icons.Rounded.CheckCircle
+        AppFeedbackTone.SUCCESS -> Icons.Rounded.Check
         AppFeedbackTone.INFO -> Icons.Rounded.Info
-        AppFeedbackTone.ERROR -> Icons.Rounded.ErrorOutline
-    }
-    val iconTint = when (item.tone) {
-        AppFeedbackTone.SUCCESS -> MaterialTheme.colorScheme.inversePrimary
-        AppFeedbackTone.INFO -> MaterialTheme.colorScheme.inversePrimary
-        AppFeedbackTone.ERROR -> MaterialTheme.colorScheme.error
+        AppFeedbackTone.ERROR -> Icons.Rounded.PriorityHigh
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(24.dp),
         color = containerColor,
         contentColor = contentColor,
-        shadowElevation = 6.dp,
-        tonalElevation = 2.dp,
-        border = if (isError) {
-            BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f))
-        } else {
-            null
-        },
+        shadowElevation = if (isDark) 10.dp else 8.dp,
+        tonalElevation = 0.dp,
+        border = BorderStroke(0.8.dp, borderColor),
         modifier = Modifier
-            .widthIn(max = 520.dp)
-            .fillMaxWidth()
+            .wrapContentWidth()
+            .widthIn(min = 148.dp, max = 380.dp)
             .pointerInput(item.id) {
                 var totalDragY = 0f
                 detectVerticalDragGestures(
                     onDragStart = { totalDragY = 0f },
                     onVerticalDrag = { _, dragAmount ->
                         totalDragY += dragAmount
-                        if (totalDragY < -36f) {
+                        if (totalDragY < -32f) {
                             onDismiss()
                         }
                     },
@@ -349,53 +376,60 @@ private fun AppMessageBannerCard(
     ) {
         Row(
             modifier = Modifier.padding(
-                start = 14.dp,
-                end = if (item.actionLabel != null || item.dismissible) 6.dp else 14.dp,
-                top = 10.dp,
-                bottom = 10.dp,
+                start = 10.dp,
+                end = if (item.actionLabel != null || item.dismissible) 8.dp else 16.dp,
+                top = 9.dp,
+                bottom = 9.dp,
             ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(18.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(badgeBgColor),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
             Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = item.message,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.Medium,
+                ),
                 color = contentColor,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f, fill = false),
             )
             val actionLabel = item.actionLabel
             if (!actionLabel.isNullOrBlank()) {
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 TextButton(onClick = onAction) {
                     Text(
                         text = actionLabel,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (isError) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.inversePrimary
-                        },
+                        color = accentColor,
                     )
                 }
             } else if (item.dismissible) {
+                Spacer(modifier = Modifier.width(4.dp))
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(32.dp),
+                    modifier = Modifier.size(28.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "关闭提示",
-                        tint = contentColor.copy(alpha = 0.8f),
-                        modifier = Modifier.size(16.dp),
+                        tint = contentColor.copy(alpha = 0.55f),
+                        modifier = Modifier.size(15.dp),
                     )
                 }
             }

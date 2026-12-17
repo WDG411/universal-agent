@@ -53,14 +53,35 @@ class AdminConsoleRepository(
         return transport.getJson("/console/analytics/overview?days=$days$suffix")
     }
 
+    private fun decryptUserSecret(user: ConsoleUserItem): ConsoleUserItem {
+        val sealed = user.password
+        if (sealed.isNullOrBlank()) return user
+        return user.copy(password = transport.decryptSecretEnvelope(sealed))
+    }
+
+    private fun decryptMailSecret(account: MailAccountItem): MailAccountItem {
+        val sealed = account.password
+        if (sealed.isNullOrBlank()) return account
+        return account.copy(password = transport.decryptSecretEnvelope(sealed))
+    }
+
     suspend fun fetchUsers(): List<ConsoleUserItem> =
-        transport.getJson("/admin/users")
+        transport.getJson<List<ConsoleUserItem>>("/admin/users", withClientPubkey = true)
+            .map(::decryptUserSecret)
 
     suspend fun updateUser(request: UpdateUserRequest): ConsoleUserItem =
-        transport.postJson("/console/users/update", request)
+        decryptUserSecret(
+            transport.postJson("/console/users/update", request, withClientPubkey = true),
+        )
 
     suspend fun setUserStatus(userId: Int, status: String): ConsoleUserItem =
-        transport.postJson("/console/users/set-status", SetUserStatusRequest(userId = userId, status = status))
+        decryptUserSecret(
+            transport.postJson(
+                "/console/users/set-status",
+                SetUserStatusRequest(userId = userId, status = status),
+                withClientPubkey = true,
+            ),
+        )
 
     suspend fun revokeUserSessions(userId: Int): RevokeSessionsResponse =
         transport.postJson("/console/users/revoke-sessions", RevokeUserSessionsRequest(userId = userId))
@@ -105,19 +126,36 @@ class AdminConsoleRepository(
         transport.patchRawJson("/admin/settings", rawJson)
 
     suspend fun fetchMailAccounts(): List<MailAccountItem> =
-        transport.getJson("/admin/mail-accounts")
+        transport.getJson<List<MailAccountItem>>("/admin/mail-accounts", withClientPubkey = true)
+            .map(::decryptMailSecret)
 
     suspend fun createMailAccount(request: CreateMailAccountRequest): MailAccountItem =
-        transport.postJson("/admin/mail-accounts", request)
+        decryptMailSecret(
+            transport.postJson("/admin/mail-accounts", request, withClientPubkey = true),
+        )
 
     suspend fun updateMailAccount(request: UpdateMailAccountRequest): MailAccountItem =
-        transport.postJson("/console/mail-accounts/update", request)
+        decryptMailSecret(
+            transport.postJson("/console/mail-accounts/update", request, withClientPubkey = true),
+        )
 
     suspend fun toggleMailAccount(id: String, enabled: Boolean): MailAccountItem =
-        transport.postJson("/console/mail-accounts/toggle", ToggleMailAccountRequest(id = id, enabled = enabled))
+        decryptMailSecret(
+            transport.postJson(
+                "/console/mail-accounts/toggle",
+                ToggleMailAccountRequest(id = id, enabled = enabled),
+                withClientPubkey = true,
+            ),
+        )
 
     suspend fun testMailAccount(id: String, toEmail: String): MailAccountItem =
-        transport.postJson("/console/mail-accounts/test", TestMailAccountRequest(id = id, toEmail = toEmail))
+        decryptMailSecret(
+            transport.postJson(
+                "/console/mail-accounts/test",
+                TestMailAccountRequest(id = id, toEmail = toEmail),
+                withClientPubkey = true,
+            ),
+        )
 
     suspend fun deleteMailAccount(id: String): OkResponse =
         transport.deleteJson("/admin/mail-accounts/${encodeSegment(id)}")

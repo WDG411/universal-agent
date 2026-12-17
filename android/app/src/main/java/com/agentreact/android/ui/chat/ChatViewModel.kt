@@ -54,6 +54,8 @@ class ChatViewModel(
     private val prefsProvider: () -> AppPreferences,
     private val scope: CoroutineScope,
     private val mediaRepository: DeviceMediaRepository? = null,
+    private val onPersistMountedKbs: (threadId: String, kbIds: Set<String>) -> Unit = { _, _ -> },
+    private val onClearMountedKbs: () -> Unit = {},
 ) {
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
@@ -124,6 +126,7 @@ class ChatViewModel(
         stopComplianceEventSubscription()
         stopStreaming()
         mountedKbIdsByThread.clear()
+        onClearMountedKbs()
         _state.value = ChatUiState()
         _diagnosticTurnsByThread.value = emptyMap()
         _liveStateJsonByThread.value = emptyMap()
@@ -134,6 +137,7 @@ class ChatViewModel(
             val next = if (kbId in cur.mountedKbIds) cur.mountedKbIds - kbId else cur.mountedKbIds + kbId
             cur.activeThreadId?.let { tid ->
                 if (next.isEmpty()) mountedKbIdsByThread.remove(tid) else mountedKbIdsByThread[tid] = next
+                onPersistMountedKbs(tid, next)
             }
             cur.copy(mountedKbIds = next)
         }
@@ -141,7 +145,10 @@ class ChatViewModel(
 
     private fun clearMountedKnowledgeBases() {
         _state.update { cur ->
-            cur.activeThreadId?.let { mountedKbIdsByThread.remove(it) }
+            cur.activeThreadId?.let { tid ->
+                mountedKbIdsByThread.remove(tid)
+                onPersistMountedKbs(tid, emptySet())
+            }
             cur.copy(mountedKbIds = emptySet())
         }
     }
@@ -169,13 +176,17 @@ class ChatViewModel(
 
     private fun selectThread(threadId: String) {
         stopStreaming()
+        val restoredKbs = mountedKbIdsByThread[threadId]
+            ?: prefsProvider().mountedKbIdsByThread[threadId].orEmpty().also { persisted ->
+                if (persisted.isNotEmpty()) mountedKbIdsByThread[threadId] = persisted
+            }
         _state.update {
             it.copy(
                 activeThreadId = threadId,
                 messages = emptyList(),
                 pendingInterrupt = null,
                 streamError = null,
-                mountedKbIds = mountedKbIdsByThread[threadId].orEmpty(),
+                mountedKbIds = restoredKbs,
             )
         }
         loadThreadHistory(threadId)
@@ -337,6 +348,7 @@ class ChatViewModel(
                     val currentMounted = _state.value.mountedKbIds
                     if (currentMounted.isNotEmpty()) {
                         mountedKbIdsByThread[created.threadId] = currentMounted
+                        onPersistMountedKbs(created.threadId, currentMounted)
                     }
                     _state.update { cur ->
                         cur.copy(

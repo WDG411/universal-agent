@@ -84,7 +84,7 @@ class ModelsViewModel(
                     action = it.action.copy(errorMessage = null),
                 )
             }
-            runCatching { repository.fetchModelConsole() }
+            runCatching { repository.fetchModelConsoleWithSecrets() }
                 .onSuccess { data ->
                     _state.update { it.copy(console = data, loading = false) }
                 }

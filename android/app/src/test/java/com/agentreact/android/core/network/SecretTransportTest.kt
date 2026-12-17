@@ -28,6 +28,11 @@ class SecretTransportTest {
         val envelope = SecretTransportManager.sealEnvelopeWithSpki(spkiHeader, secretPlaintext)
         assertTrue(SecretTransportManager.isEncryptedEnvelope(envelope))
         assertTrue(envelope.startsWith("enc:v1:"))
+        assertEquals(
+            "Sealed envelope must match Rust/Web 3-part dot format",
+            3,
+            envelope.removePrefix("enc:v1:").split('.').size,
+        )
 
         val decrypted = manager.decryptEnvelope(envelope)
         assertEquals(secretPlaintext, decrypted)

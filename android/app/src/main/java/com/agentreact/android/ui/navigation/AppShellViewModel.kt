@@ -40,6 +40,21 @@ class AppShellViewModel(application: Application) : AndroidViewModel(application
         prefsProvider = { container.livePrefs.get() },
         scope = scope,
         mediaRepository = container.deviceMediaRepository,
+        onPersistMountedKbs = { threadId, kbIds ->
+            container.updateLivePrefs { cur ->
+                val nextMap = if (kbIds.isEmpty()) {
+                    cur.mountedKbIdsByThread - threadId
+                } else {
+                    cur.mountedKbIdsByThread + (threadId to kbIds)
+                }
+                cur.copy(mountedKbIdsByThread = nextMap)
+            }
+            scope.launch { container.prefsStore.updateMountedKbsForThread(threadId, kbIds) }
+        },
+        onClearMountedKbs = {
+            container.updateLivePrefs { it.copy(mountedKbIdsByThread = emptyMap()) }
+            scope.launch { container.prefsStore.clearMountedKbsByThread() }
+        },
     )
 
     val updateCoordinator = AppUpdateCoordinator(

@@ -108,7 +108,7 @@ class VoiceCallController(
     companion object {
         internal const val AMPLITUDE_THROTTLE_MS = 50L
         internal const val AMPLITUDE_CHANGE_THRESHOLD = 0.02f
-        internal const val SESSION_READY_FALLBACK_MS = 3500L
+        internal const val SESSION_READY_TIMEOUT_MS = 8_000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -207,7 +207,7 @@ class VoiceCallController(
         _state.update { it.copy(bargeInHint = "已手动打断") }
     }
 
-    fun hangUp() {
+    fun hangUp(terminalError: String? = null) {
         connectJob?.cancel()
         connectJob = null
         sessionReadyFallbackJob?.cancel()
@@ -223,6 +223,7 @@ class VoiceCallController(
         _state.value = VoiceCallUiState(
             active = false,
             visualState = CallVisualState.OFF,
+            error = terminalError,
         )
     }
 
@@ -236,15 +237,15 @@ class VoiceCallController(
         if (!fsm.value.active) return
         when (event) {
             is VoiceTransportEvent.Connected -> {
-                // 等待服务端上行音轨订阅且开麦稳定窗口结束后下发 SessionReady 再切入 LISTENING_IDLE，
-                // 避免用户看到“在听”过早开口导致第一句话被吞；同时保留 3.5s 兜底防止异常卡在连接中。
+                // 严格等待服务端订阅上行音轨并下发 SessionReady 后再进入 LISTENING_IDLE；
+                // 若超时仍未收到 SessionReady，严禁假装连接就绪，明确报错并清理房间。
                 _state.update { it.copy(error = null) }
                 if (!fsm.value.connected) {
                     sessionReadyFallbackJob?.cancel()
                     sessionReadyFallbackJob = scope.launch {
-                        delay(SESSION_READY_FALLBACK_MS)
+                        delay(SESSION_READY_TIMEOUT_MS)
                         if (fsm.value.active && !fsm.value.connected) {
-                            updateFsm { it.copy(connected = true, reconnecting = false, userSpeaking = false) }
+                            hangUp(terminalError = "语音服务响应超时，未收到服务端就绪信号")
                         }
                     }
                 }

@@ -48,6 +48,7 @@ data class AppPreferences(
     val selectedVoiceIsSystem: Boolean = true,
     val speechSpeed: Float = 1.0f,
     val mountedKbIds: Set<String> = emptySet(),
+    val mountedKbIdsByThread: Map<String, Set<String>> = emptyMap(),
     val selectedModels: Map<String, String> = emptyMap(),
     val dismissedAnnouncementKeys: Set<String> = emptySet(),
     val autoDownloadUpdates: Boolean = true,
@@ -187,6 +188,7 @@ class PreferencesStore(private val context: Context) {
         val SELECTED_VOICE_IS_SYSTEM = booleanPreferencesKey("selected_voice_is_system")
         val SPEECH_SPEED = floatPreferencesKey("speech_speed")
         val SELECTED_MODELS_JSON = stringPreferencesKey("selected_models_json")
+        val MOUNTED_KBS_BY_THREAD_JSON = stringPreferencesKey("mounted_kbs_by_thread_json")
         val DISMISSED_ANNOUNCEMENTS = stringSetPreferencesKey("dismissed_announcements")
         val AUTO_DOWNLOAD_UPDATES = booleanPreferencesKey("auto_download_updates")
     }
@@ -200,6 +202,13 @@ class PreferencesStore(private val context: Context) {
         val decodedModels = prefs[Keys.SELECTED_MODELS_JSON]
             ?.takeIf { it.isNotBlank() }
             ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
+            ?: emptyMap()
+        val decodedMountedKbs = prefs[Keys.MOUNTED_KBS_BY_THREAD_JSON]
+            ?.takeIf { it.isNotBlank() }
+            ?.let { raw ->
+                runCatching { json.decodeFromString<Map<String, List<String>>>(raw) }.getOrNull()
+                    ?.mapValues { (_, list) -> list.toSet() }
+            }
             ?: emptyMap()
         AppPreferences(
             serverUrl = normalizedUrl,
@@ -215,6 +224,7 @@ class PreferencesStore(private val context: Context) {
             selectedVoiceIsSystem = prefs[Keys.SELECTED_VOICE_IS_SYSTEM] ?: true,
             speechSpeed = prefs[Keys.SPEECH_SPEED] ?: 1.0f,
             mountedKbIds = emptySet(),
+            mountedKbIdsByThread = decodedMountedKbs,
             selectedModels = decodedModels,
             dismissedAnnouncementKeys = prefs[Keys.DISMISSED_ANNOUNCEMENTS] ?: emptySet(),
             autoDownloadUpdates = prefs[Keys.AUTO_DOWNLOAD_UPDATES] ?: true,
@@ -312,6 +322,28 @@ class PreferencesStore(private val context: Context) {
     suspend fun clearSelectedModels() {
         context.dataStore.edit { prefs ->
             prefs[Keys.SELECTED_MODELS_JSON] = "{}"
+        }
+    }
+
+    suspend fun updateMountedKbsForThread(threadId: String, kbIds: Set<String>) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.MOUNTED_KBS_BY_THREAD_JSON]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { raw -> runCatching { json.decodeFromString<Map<String, List<String>>>(raw) }.getOrNull() }
+                ?.toMutableMap()
+                ?: mutableMapOf()
+            if (kbIds.isEmpty()) {
+                current.remove(threadId)
+            } else {
+                current[threadId] = kbIds.toList()
+            }
+            prefs[Keys.MOUNTED_KBS_BY_THREAD_JSON] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun clearMountedKbsByThread() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.MOUNTED_KBS_BY_THREAD_JSON] = "{}"
         }
     }
 

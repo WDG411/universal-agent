@@ -2,8 +2,6 @@ package com.agentreact.android.core.network
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.security.KeyFactory
@@ -86,14 +84,7 @@ class SecretTransportManager(
             val encryptedDek = rsaCipher.doFinal(dek)
 
             val encoder = Base64.getEncoder()
-            val bodyJson = buildJsonObject {
-                put("ek", JsonPrimitive(encoder.encodeToString(encryptedDek)))
-                put("iv", JsonPrimitive(encoder.encodeToString(iv)))
-                put("ct", JsonPrimitive(encoder.encodeToString(cipherBytes)))
-            }.toString()
-
-            val encodedBody = encoder.encodeToString(bodyJson.toByteArray(Charsets.UTF_8))
-            return "$ENVELOPE_PREFIX$encodedBody"
+            return "$ENVELOPE_PREFIX${encoder.encodeToString(encryptedDek)}.${encoder.encodeToString(iv)}.${encoder.encodeToString(cipherBytes)}"
         }
 
         private fun decodeBase64Strict(encoded: String): ByteArray {
@@ -138,6 +129,8 @@ class SecretTransportManager(
 
     /**
      * 严格 Fail-Closed 解密 `enc:v1:...` 混合信封。
+     * 兼容标准三段点分格式 `enc:v1:<b64(ek)>.<b64(iv)>.<b64(ct)>`（Rust 网关与 Web 前端现役格式）
+     * 以及历史 Base64-JSON 格式 `enc:v1:<base64({"ek","iv","ct"})>`。
      */
     fun decryptEnvelope(envelope: String): String {
         if (!envelope.startsWith(ENVELOPE_PREFIX)) {
@@ -147,20 +140,29 @@ class SecretTransportManager(
             )
         }
         val encodedBody = envelope.removePrefix(ENVELOPE_PREFIX)
-        val bodyBytes = decodeBase64Strict(encodedBody)
-        val bodyText = bodyBytes.toString(Charsets.UTF_8)
+        val (ek, iv, ct) = if (encodedBody.contains('.')) {
+            val parts = encodedBody.split('.')
+            if (parts.size != 3 || parts.any { it.isBlank() }) {
+                throw SecretTransportException("MISSING_ENVELOPE_FIELDS", "信封三段格式异常，缺少 ek/iv/ct")
+            }
+            Triple(parts[0], parts[1], parts[2])
+        } else {
+            val bodyBytes = decodeBase64Strict(encodedBody)
+            val bodyText = bodyBytes.toString(Charsets.UTF_8)
 
-        val obj = try {
-            json.decodeFromString<JsonObject>(bodyText)
-        } catch (err: Exception) {
-            throw SecretTransportException("INVALID_ENVELOPE_JSON", "信封载荷 JSON 解析失败", err)
-        }
+            val obj = try {
+                json.decodeFromString<JsonObject>(bodyText)
+            } catch (err: Exception) {
+                throw SecretTransportException("INVALID_ENVELOPE_JSON", "信封载荷 JSON 解析失败", err)
+            }
 
-        val ek = obj["ek"]?.jsonPrimitive?.contentOrNull
-        val iv = obj["iv"]?.jsonPrimitive?.contentOrNull
-        val ct = obj["ct"]?.jsonPrimitive?.contentOrNull
-        if (ek.isNullOrBlank() || iv.isNullOrBlank() || ct.isNullOrBlank()) {
-            throw SecretTransportException("MISSING_ENVELOPE_FIELDS", "信封缺少 ek/iv/ct 字段")
+            val ekVal = obj["ek"]?.jsonPrimitive?.contentOrNull
+            val ivVal = obj["iv"]?.jsonPrimitive?.contentOrNull
+            val ctVal = obj["ct"]?.jsonPrimitive?.contentOrNull
+            if (ekVal.isNullOrBlank() || ivVal.isNullOrBlank() || ctVal.isNullOrBlank()) {
+                throw SecretTransportException("MISSING_ENVELOPE_FIELDS", "信封缺少 ek/iv/ct 字段")
+            }
+            Triple(ekVal, ivVal, ctVal)
         }
 
         val encryptedDek = decodeBase64Strict(ek)

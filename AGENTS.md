@@ -24,11 +24,11 @@ android/app/src/main/java/com/agentreact/android/
    - 仅支持 LiveKit WebRTC 音轨与可靠 DataChannel 信令（完整覆盖 13 种下行事件：`session_ready`、`vad_state`、`turn_start`、`transcript_partial`、`transcript_final`、`soft_pause`、`hard_cancel`、`resume_playback`、`assistant_token`、`turn_done`、`error`、`call_state`、`dtmf_sent`，以及 9 种上行控制指令）。
    - **禁止回引入**已删除的旧 WebSocket 语音帧（`AudioMeta` / `AudioAbort`）、端侧 Sherpa-ONNX 推理（`core/voice/*`、`VoiceAsrStrategy.kt`、`ServerAsrMode`、`clientAsr`）或 `NativeAudioEngine`。
 3. **服务端权威状态机与同机蓝牙防抢占**：
-   - `CallSessionFsm` 保持 9 态不可变模型（`OFF` / `CONNECTING` / `RECONNECTING` / `MUTED` / `LISTENING_IDLE` / `LISTENING_ACTIVE` / `THINKING` / `SPEAKING` / `SOFT_PAUSED`），配合 `VoiceTurnGate` 以 `turn_start` / `turn_done` 串帧门控。
+   - `CallSessionFsm` 保持 9 态不可变模型（`OFF` / `CONNECTING` / `RECONNECTING` / `MUTED` / `LISTENING_IDLE` / `LISTENING_ACTIVE` / `THINKING` / `SPEAKING` / `SOFT_PAUSED`），配合 `VoiceTurnGate` 以 `turn_start` / `turn_done` 串帧门控；建连后严格等待服务端 `SessionReady`（`8s` 超时报错挂断，禁止假就绪）。
    - `LocalAmplitudeProcessor` 仅负责光球振幅显示；`userSpeaking` 的唯一真相源必须是服务端 `VadState`。
    - 服务端双路精修（Silero VAD v5 + 后台流式 Paraformer + SenseVoiceSmall）不推草稿字幕；下行 TTS 严禁静默跨音色/跨引擎回退。
    - PSTN 代打电话监看端必须使用 `PstnLiveKitObserver`（`NoAudioHandler`，默认静音看双端字幕，不抢占蓝牙 SCO），并通过 `PstnCallStateReducer` 丢弃终态后的延迟残余帧；服务端对 `/api/pstn/status` 返回 `404` 时静默降级隐藏入口；填写表单通过 `PstnSetupDraft` 持久暂存防误滑丢失，通讯录优先融合软件常用通讯录与系统通讯录（`PstnContactsPickerCard`），归档卡片与最近通话内嵌 `PstnRecordingMiniPlayer` 并支持 `PstnCallReplaySheet` 录音+字幕时间轴联动点字跳音。
-   - **统一系统反馈与表单组件**：全部异步成功/报错提示通过 `LocalAppFeedback` → 全局顶部悬浮 Material 3 `AppMessageHost`（`statusBarsPadding()` 避让状态栏、向上轻滑关闭、`hostStack` 多窗口防遮挡栈协调，覆盖 `AppFeedbackControllerTest` 单测）呈现，零内联横幅挤压；复杂编辑表单优先使用 `FlFormSheet`（内置 `imePadding()` 与未保存修改二次确认），破坏性删除/退出确认统一使用 `FlConfirmDialog`。
+   - **统一系统反馈、凭据回显与持久化**：全部异步成功/报错提示通过 `LocalAppFeedback` → 全局顶部居中圆胶囊 `AppMessageHost`（`statusBarsPadding()` 避让状态栏、语义微光圆形图标徽章、弹簧缩放滑入、向上轻滑关闭与 `hostStack` 多窗口防遮挡栈协调，覆盖 `AppFeedbackControllerTest` 单测）呈现，零内联横幅挤压；`SecretTransport` 与 Rust 网关/Web 前端统一使用三段点分 `enc:v1:<b64_ek>.<b64_iv>.<b64_ct>`（兼容旧 JSON 信封），模型平台 API Key、用户密码与发信邮箱密码均解密回显（默认实心圆掩码 + 眼睛切换，脏值判定防误覆写）；每会话挂载的知识库列表持久化于 `PreferencesStore`；复杂编辑表单优先使用 `FlFormSheet`，破坏性删除/退出确认统一使用 `FlConfirmDialog`。
 4. **纯 JVM 可测性**：信令编解码（`VoiceSignalingCodec` / `PstnCallSignalingParser`）、状态机（`VoiceCallController` / `PstnCallStateReducer`）、聊天归约器（`ChatStreamReducer`）、附件编排等核心逻辑保持无 Android 框架强依赖，确保 `./gradlew testDebugUnitTest` 快速稳定运行。
 5. **敏感信息保护**：严禁在代码、日志或文档中写入真实服务器用户名、明文密码、签名口令或 Token（统一使用 `$HOME` 与环境变量 / CI Secrets 名称）。
 
