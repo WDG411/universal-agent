@@ -53,14 +53,14 @@ com.agentreact.android
 │   └── PstnLiveKitObserver.kt         # 基于 NoAudioHandler 的同机蓝牙防抢占监看房间订阅器
 └── ui/
     ├── auth/                          # LoginScreen（含注册入口与邮箱验证码流程）
-    ├── navigation/                    # AppShell（顶层挂载 AppSnackbarHost 与 PstnCallReplaySheet）、AppShellRoutes、AppShellViewModel、SessionCoordinator、DrawerContent、PstnNavigationRoutes
+    ├── navigation/                    # AppShell（顶层挂载 AppMessageHost 与 PstnCallReplaySheet）、AppShellRoutes、AppShellViewModel、SessionCoordinator、DrawerContent、PstnNavigationRoutes
     ├── chat/                          # ChatStreamReducer（纯 JVM 归约器）、ChatViewModel、ChatWorkspaceScreen、ChatWelcomeStage、ChatInspectorDrawer、PstnTranscriptClassifier、PstnTranscriptItems（归档卡内嵌迷你播放器）
     ├── knowledge/                     # KnowledgeViewModel（KnowledgeDialogState）、KnowledgeScreen（受控开关关闭时全页面隐藏）
     ├── models/                        # ModelsViewModel（ModelsDialogState）、ModelsScreen
     ├── console/                       # ConsoleViewModel（ConsoleDialogState）、ConsoleScreen + tabs/ 8 个独立 Tab 文件（含 TtsTab）
     ├── settings/                      # SettingsScreen（8 子页含 SettingsPstnSubPage、SettingsPstnDialogs [基于 FlFormSheet]、SettingsVoiceSubPage）、VoicePreviewController
     ├── voice/                         # VoiceCallScreen、PstnCallSetupSheet、PstnGatewayStatusCard、PstnContactsPickerCard、PstnCallMonitorOverlay、PstnRecordingMiniPlayer、PstnCallReplaySheet、PstnAssetsCards、PstnPersonaEditorCard
-    └── theme/                         # Theme、FlClashComponents、FlDialogs（FlFormSheet/FlConfirmDialog/FlTagPill）、FlDataTable、FeedbackComponents（AppSnackbarHost/AppFeedbackController/LocalAppFeedback）
+    └── theme/                         # Theme、FlClashComponents、FlDialogs（FlFormSheet/FlConfirmDialog/FlTagPill）、FlDataTable、FeedbackComponents（AppMessageHost/AppFeedbackController/LocalAppFeedback）
 ```
 
 ## `AppContainer` 依赖装配与单向数据流
@@ -70,7 +70,7 @@ com.agentreact.android
   - `AppShell` 通过 `AppShellRoutes` 将各领域 `StateFlow` 下推至对应路由容器内局部收集，避免聊天流式输出或通话状态更新触发全应用顶层重组。
   - 聊天页通过 `ChatViewModel` 暴露 `StateFlow<ChatUiState>` 与独立诊断流 `diagnosticTurnsByThread` / `liveStateJsonByThread`（仅在右侧 Inspector 打开时收集）；流式事件在 `Dispatchers.IO` 解码后经纯函数 `ChatStreamReducer.reduce(...)` 归约。
   - 会话过期通过 `AuthorizedHttpTransport.sessionExpiredEvents: SharedFlow<Unit>` 由 `SessionCoordinator` 订阅并执行单一全量清场（含清空代打草稿与录音缓存）。
-  - **统一全局消息提示与系统弹窗**：`AppShell` 顶层挂载 Material 3 悬浮 `AppSnackbarHost` 并通过 `LocalAppFeedback` 下发，`FeedbackBanners` 自动桥接至此（零内联挤压抖动）；编辑表单与删除确认统一收口至 `FlFormSheet`（含 `imePadding()` 与未保存修改二次确认）、`FlConfirmDialog` 与 `FlTagPill`。
+  - **统一全局顶部消息提示与系统弹窗**：`AppShell` 与各 `ModalBottomSheet`（`FlFormSheet` / `PstnCallSetupSheet` / `PstnCallReplaySheet`）顶部挂载 Material 3 悬浮 `AppMessageHost` 并通过 `LocalAppFeedback` + `AppFeedbackController.hostStack` 多窗口宿主栈协调（仅最顶层窗口顶部展示、支持上滑关闭、`FeedbackBanners` 自动桥接、零内联挤压抖动）；编辑表单与删除/退出确认统一收口至 `FlFormSheet`（含 `imePadding()` 与未保存修改二次确认）、`FlConfirmDialog` 与 `FlTagPill`。
   - **代打电话体验闭环**：`PstnSetupDraft` 持久暂存表单防误滑丢失（侧栏展示「代打电话 · 草稿」）；`PstnContactsPickerCard` 置顶打通软件常用通讯录（无需系统权限，选中自动切分身）并融合去重手机通讯录；对话内「通话归档」卡片与「最近代打记录」内嵌 `PstnRecordingMiniPlayer`，点击「边听边看」呼出 `PstnCallReplaySheet` 实现双端字幕高亮与点字跳音。
   - 受控开关联动：当后台 `knowledge_entry` 开关关闭时，设置页、聊天页、模型角色绑定与侧栏/附件抽屉自动隐藏知识库相关入口；当服务端切回无 PSTN 的主干版本（`/api/pstn/status` 返回 `404`）时，代打电话入口自动静默隐藏。
 

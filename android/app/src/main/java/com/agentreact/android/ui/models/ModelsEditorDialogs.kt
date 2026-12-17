@@ -31,6 +31,7 @@ import com.agentreact.android.core.network.ModelViewItem
 import com.agentreact.android.core.network.PlatformViewItem
 import com.agentreact.android.core.network.ProviderViewItem
 import com.agentreact.android.core.network.RoleViewItem
+import com.agentreact.android.ui.theme.FlConfirmDialog
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,33 +103,25 @@ internal fun ModelsDialogHost(
             )
         }
 
-        is ModelsDialogState.DeletePlatform -> {
-            AlertDialog(
-                onDismissRequest = onDismiss,
-                title = { Text("删除模型平台") },
-                text = { Text("确认删除「${dialog.platform.name}」吗？该操作会同时移除平台下不再被引用的模型。") },
-                confirmButton = {
-                    TextButton(enabled = !busy, onClick = { onDeletePlatform(dialog.platform) }) {
-                        Text("删除", color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-            )
-        }
+        is ModelsDialogState.DeletePlatform -> FlConfirmDialog(
+            title = "删除模型平台",
+            message = "确认删除「${dialog.platform.name}」吗？该操作会同时移除平台下不再被引用的模型。",
+            confirmLabel = "删除",
+            destructive = true,
+            busy = busy,
+            onDismiss = onDismiss,
+            onConfirm = { onDeletePlatform(dialog.platform) },
+        )
 
-        is ModelsDialogState.DeleteModel -> {
-            AlertDialog(
-                onDismissRequest = onDismiss,
-                title = { Text("删除模型") },
-                text = { Text("确认删除模型「${dialog.model.displayName}」吗？") },
-                confirmButton = {
-                    TextButton(enabled = !busy, onClick = { onDeleteModel(dialog.model) }) {
-                        Text("删除", color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-            )
-        }
+        is ModelsDialogState.DeleteModel -> FlConfirmDialog(
+            title = "删除模型",
+            message = "确认删除模型「${dialog.model.displayName}」吗？",
+            confirmLabel = "删除",
+            destructive = true,
+            busy = busy,
+            onDismiss = onDismiss,
+            onConfirm = { onDeleteModel(dialog.model) },
+        )
     }
 }
 

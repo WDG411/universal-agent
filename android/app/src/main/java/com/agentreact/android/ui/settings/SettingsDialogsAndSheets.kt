@@ -31,6 +31,7 @@ import com.agentreact.android.BuildConfig
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.VoiceModelOption
 import com.agentreact.android.core.network.VoiceProfile
+import com.agentreact.android.ui.theme.FlConfirmDialog
 import com.agentreact.android.ui.theme.AppMonoTypography
 import com.agentreact.android.ui.theme.FlSheetSearchBar
 
@@ -185,28 +186,17 @@ internal fun SettingsLogoutDialog(
     onDismiss: () -> Unit,
     onConfirmLogout: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("退出登录", fontWeight = FontWeight.SemiBold) },
-        text = {
-            Text(
-                if (knowledgeEnabled) {
-                    "确定要退出当前账号吗？退出后需要重新登录以同步对话与知识库。"
-                } else {
-                    "确定要退出当前账号吗？退出后需要重新登录以同步对话数据。"
-                },
-            )
+    FlConfirmDialog(
+        title = "退出登录",
+        message = if (knowledgeEnabled) {
+            "确定要退出当前账号吗？退出后需要重新登录以同步对话与知识库。"
+        } else {
+            "确定要退出当前账号吗？退出后需要重新登录以同步对话数据。"
         },
-        confirmButton = {
-            TextButton(onClick = onConfirmLogout) {
-                Text("退出登录", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("取消")
-            }
-        },
+        confirmLabel = "退出登录",
+        destructive = true,
+        onDismiss = onDismiss,
+        onConfirm = onConfirmLogout,
     )
 }
 

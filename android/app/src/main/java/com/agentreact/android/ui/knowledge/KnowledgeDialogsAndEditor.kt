@@ -1,10 +1,6 @@
 package com.agentreact.android.ui.knowledge
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,49 +10,27 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.MenuBook
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.agentreact.android.core.media.AttachmentMessageComposer
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.KnowledgeDocumentItem
 import com.agentreact.android.core.network.KnowledgeRetrievalConfig
@@ -75,14 +48,9 @@ import com.agentreact.android.core.network.ModelMetaResponse
 import com.agentreact.android.ui.models.ModelPickerOption
 import com.agentreact.android.ui.models.ModelRolePickerSheet
 import com.agentreact.android.ui.models.ModelRoleSelectorCard
-import com.agentreact.android.ui.theme.FlDataTable
+import com.agentreact.android.ui.theme.FlConfirmDialog
 import com.agentreact.android.ui.theme.FlSectionHeader
-import com.agentreact.android.ui.theme.FlTableColumn
-import com.agentreact.android.ui.theme.FlTableFilter
 import com.agentreact.android.ui.theme.FlTonalCard
-import com.agentreact.android.ui.theme.LocalOnToggleTheme
-import com.agentreact.android.ui.theme.SegmentedPillTabs
-import com.agentreact.android.ui.theme.ThemeToggleButton
 import kotlin.math.roundToInt
 
 @Composable
@@ -138,33 +106,25 @@ internal fun KnowledgeDialogHost(
             )
         }
 
-        is KnowledgeDialogState.DeleteKb -> {
-            AlertDialog(
-                onDismissRequest = onDismiss,
-                title = { Text("删除知识库") },
-                text = { Text("确认删除知识库「${dialog.kb.name}」及其所有文档？此操作不可撤销") },
-                confirmButton = {
-                    TextButton(onClick = { onDeleteKb(dialog.kb) }) {
-                        Text("删除", color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-            )
-        }
+        is KnowledgeDialogState.DeleteKb -> FlConfirmDialog(
+            title = "删除知识库",
+            message = "确认删除知识库「${dialog.kb.name}」及其所有文档？此操作不可撤销。",
+            confirmLabel = "删除",
+            destructive = true,
+            busy = busy,
+            onDismiss = onDismiss,
+            onConfirm = { onDeleteKb(dialog.kb) },
+        )
 
-        is KnowledgeDialogState.DeleteDoc -> {
-            AlertDialog(
-                onDismissRequest = onDismiss,
-                title = { Text("删除文档") },
-                text = { Text("确认删除文档「${dialog.doc.name}」？") },
-                confirmButton = {
-                    TextButton(onClick = { onDeleteDoc(dialog.doc) }) {
-                        Text("删除", color = MaterialTheme.colorScheme.error)
-                    }
-                },
-                dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-            )
-        }
+        is KnowledgeDialogState.DeleteDoc -> FlConfirmDialog(
+            title = "删除文档",
+            message = "确认删除文档「${dialog.doc.name}」？",
+            confirmLabel = "删除",
+            destructive = true,
+            busy = busy,
+            onDismiss = onDismiss,
+            onConfirm = { onDeleteDoc(dialog.doc) },
+        )
     }
 }
 
