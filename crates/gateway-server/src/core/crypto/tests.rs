@@ -75,9 +75,13 @@ fn sec01_reversible_encryption_and_key_rotation() {
     assert_eq!(ver, 1);
     assert_eq!(plain, b"P@ssw0rd!2026");
 
-    // Tampering with ciphertext must fail authentication
-    let flip = if ct_v1.ends_with('A') { 'B' } else { 'A' };
-    let tampered = format!("{}{}", &ct_v1[..ct_v1.len() - 1], flip);
+    // Tampering with ciphertext/tag must fail authentication.
+    // Flip a full non-padding base64url character (second-to-last char) instead of the final
+    // character whose low 2 bits are ignored padding for a 32-byte HMAC tag.
+    let mut chars: Vec<char> = ct_v1.chars().collect();
+    let idx = chars.len() - 2;
+    chars[idx] = if chars[idx] == 'A' { 'Z' } else { 'A' };
+    let tampered: String = chars.into_iter().collect();
     assert!(engine.decrypt_reversible(&tampered).is_err());
 
     // Rotate to key version 2; old v1 still decrypts and can re-encrypt to v2
