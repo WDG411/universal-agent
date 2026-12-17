@@ -3,7 +3,7 @@ info:
   title: agent-react v2 API
   version: 2.0.0-alpha.0
   description: |
-    Schema-First HTTP/SSE contract for agent-react v2 (Go gateway + Rust voice-media + Python ai-engine).
+    Schema-First HTTP/SSE contract for agent-react v2 (all-Rust Workspace: gateway-server + voice-media + pstn-bridge + ai-runtime).
     Preserves SEC-01 (reversible AES-256-GCM password storage for admin reset) and
     SEC-02 (Fail-Closed X-Client-Pubkey RSA-OAEP-2048/SHA-256 + AES-256-GCM hybrid envelope).
 servers:

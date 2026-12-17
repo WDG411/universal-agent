@@ -2,8 +2,6 @@ syntax = "proto3";
 
 package agent.v2;
 
-option go_package = "agent-react/gateway/gen/agent/v2;agentv2";
-
 import "agent/v2/common.proto";
 
 // VoiceChatTurnRequest invokes pure conversational LLM streaming (NO RAG / NO knowledge tools).

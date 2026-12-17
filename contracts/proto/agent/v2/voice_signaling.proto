@@ -2,8 +2,6 @@ syntax = "proto3";
 
 package agent.v2;
 
-option go_package = "agent-react/gateway/gen/agent/v2;agentv2";
-
 // LiveKit DataChannel signaling events exchanged between Rust voice-media and Web/Android clients.
 message VoiceSignalingEvent {
   uint64 seq = 1;

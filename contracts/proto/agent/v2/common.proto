@@ -2,8 +2,6 @@ syntax = "proto3";
 
 package agent.v2;
 
-option go_package = "agent-react/gateway/gen/agent/v2;agentv2";
-
 // TraceContext propagates W3C OpenTelemetry trace context across gateway, voice-media, ai-engine, and MQ.
 message TraceContext {
   string traceparent = 1;
