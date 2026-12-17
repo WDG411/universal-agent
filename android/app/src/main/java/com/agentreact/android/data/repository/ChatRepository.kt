@@ -1,6 +1,5 @@
 package com.agentreact.android.data.repository
 
-import com.agentreact.android.core.network.ApprovalDecisionBody
 import com.agentreact.android.core.network.AsyncComplianceViolationEvent
 import com.agentreact.android.core.network.AuthorizedHttpTransport
 import com.agentreact.android.core.network.ChatResumeRequest
@@ -11,14 +10,12 @@ import com.agentreact.android.core.network.ConversationStreamBody
 import com.agentreact.android.core.network.CreateThreadRequest
 import com.agentreact.android.core.network.InterruptPayload
 import com.agentreact.android.core.network.KnowledgeSourceItem
-import com.agentreact.android.core.network.OkResponse
 import com.agentreact.android.core.network.SseFrame
 import com.agentreact.android.core.network.SseStreamClient
 import com.agentreact.android.core.network.ThreadMessageItem
 import com.agentreact.android.core.network.ThreadMessagesResponse
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withContext
@@ -43,8 +40,8 @@ import java.net.URLEncoder
 /**
  * 会话与流式对话领域仓储：
  * - 统一对接 Rust 网关 RESTful 会话路由（`/conversations`、`/conversations/{id}`、`/conversations/{id}/messages:stream`）
- *   与 HITL 审批接口（`/approvals/{id}/decision`）；
- * - 兼容增量 SSE 帧（`run_started` / `reasoning` / `delta` / `approval_required` / `done` / `error`）与历史事件帧；
+ *   与 HITL 恢复流接口（`/chat/resume`）；
+ * - 兼容规范 SSE 帧（`run_start` / `token` / `tool_call` / `tool_result` / `interrupt` / `thread_title` / `done` / `error`）与历史事件帧；
  * - 对话流式接口默认启用 `Last-Event-ID` 断线续传。
  */
 class ChatRepository(
@@ -139,20 +136,23 @@ class ChatRepository(
         initialLastEventId: String? = null,
         onCallCreated: ((Call) -> Unit)? = null,
         onRawFrame: ((SseFrame) -> Unit)? = null,
-    ): Flow<ChatSseEvent> = flow {
-        val decision = when (request.decision.action.lowercase()) {
-            "approve", "approved", "confirm" -> "approved"
-            else -> "rejected"
-        }
-        transport.postJson<ApprovalDecisionBody, OkResponse>(
-            path = "/approvals/${encodeSegment(request.interruptId)}/decision",
-            body = ApprovalDecisionBody(
-                decision = decision,
-                reason = request.decision.reason,
-            ),
-        )
-        emit(ChatSseEvent.Done(status = decision, durationMs = null))
-    }.flowOn(Dispatchers.IO)
+    ): Flow<ChatSseEvent> {
+        val payload = json.encodeToString(ChatResumeRequest.serializer(), request)
+        return sseClient.streamResumable(
+            initialLastEventId = initialLastEventId,
+            onCallCreated = onCallCreated,
+            buildRequest = {
+                transport.buildAuthorizedPostRequest(
+                    path = "/chat/resume",
+                    jsonPayload = payload,
+                    accept = "text/event-stream",
+                )
+            },
+        ).mapNotNull { frame ->
+            onRawFrame?.invoke(frame)
+            decodeChatSseFrame(frame)
+        }.flowOn(Dispatchers.IO)
+    }
 
     /**
      * 订阅用户级异步事件流（GET /api/streams/updates）。
