@@ -55,6 +55,7 @@ import com.agentreact.android.core.network.VoiceProfile
 import com.agentreact.android.ui.theme.AppMonoTypography
 import com.agentreact.android.ui.theme.FlPickerField
 import com.agentreact.android.ui.theme.LocalAppFeedback
+import kotlin.math.roundToInt
 
 private const val DEFAULT_PREVIEW_SENTENCE =
     "你好，我是你的智能助手，现在正在为你播报这段自定义试听内容。"
@@ -261,7 +262,7 @@ private fun VoiceSpeedSection(
 
         Slider(
             value = draftSpeechSpeed,
-            onValueChange = { onSpeedDraftChange((it * 10f).toInt() / 10f) },
+            onValueChange = { onSpeedDraftChange(((it * 10f).roundToInt() / 10f).coerceIn(0.8f, 1.4f)) },
             onValueChangeFinished = { onCommitSpeed(draftSpeechSpeed) },
             valueRange = 0.8f..1.4f,
             steps = 5,
