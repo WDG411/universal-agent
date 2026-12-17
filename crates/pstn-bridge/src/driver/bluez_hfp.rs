@@ -1,9 +1,10 @@
 //! Linux BlueZ 5 D-Bus `Profile1` (HFP-HF `0000111e-...`) + `Agent1` + `BTPROTO_SCO` driver.
 //!
 //! Enables zero-SSH phone pairing (60-second auto-confirm pairing window), advertises native
-//! Hands-Free Unit capability so Android enables "通话音频 (Phone calls)", runs HFP 1.7 SLC
-//! negotiation over the BlueZ-delivered RFCOMM file descriptor, and pumps bidirectional 8kHz
-//! CVSD PCM over `BTPROTO_SCO`.
+//! Hands-Free Unit capability (with HFP 1.7 Wide Band Speech SDP feature bit) so Android enables
+//! "通话音频 (Phone calls)" with 16kHz mSBC, runs HFP 1.7 SLC negotiation over the BlueZ-delivered
+//! RFCOMM file descriptor, and pumps bidirectional 16kHz mSBC (or 8kHz CVSD fallback) PCM over
+//! `BTPROTO_SCO`.
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd as StdOwnedFd;
@@ -234,7 +235,9 @@ impl BluezHfpDriver {
         opts.insert("Name", Value::from("Universal Agent Hands-Free"));
         opts.insert("AutoConnect", Value::from(true));
         opts.insert("Version", Value::from(0x0107u16));
-        opts.insert("Features", Value::from(0x001fu16));
+        // HFP 1.7 SDP SupportedFeatures (Table 5.2):
+        // Bits 0..4 (0x001f) baseline HF features + Bit 5 (0x0020) Wide Band Speech (16kHz mSBC).
+        opts.insert("Features", Value::from(0x003fu16));
 
         let profile_obj = ObjectPath::try_from(PROFILE_PATH).unwrap();
         conn.call_method(

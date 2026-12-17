@@ -35,8 +35,10 @@ pub(crate) fn spawn_downlink_track_reader(
                 continue;
             }
             if let Ok(mut g) = queue.lock() {
-                if g.len() > 4800 {
-                    let drop_n = g.len() - 2400;
+                // Allow up to 600ms (9600 samples @ 16kHz) burst buffering so opening TTS packets
+                // are never head-clipped before SCO pacing catches up.
+                if g.len() > 9600 {
+                    let drop_n = g.len() - 4800;
                     g.drain(..drop_n);
                 }
                 g.extend(samples.iter().copied());

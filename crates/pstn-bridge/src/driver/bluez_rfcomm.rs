@@ -54,10 +54,13 @@ pub(crate) fn spawn_rfcomm_slc_session(
         let mut tracker = HfpCallTracker::default();
         let mut line_buf = Vec::<u8>::with_capacity(256);
 
-        // AT+BRSF=159 enables Bit 7 (Codec Negotiation = 128) + baseline HF features (31).
+        // AT+BRSF=671 enables:
+        // - Bits 0..4 (31): baseline HF features
+        // - Bit 7 (128): Codec Negotiation
+        // - Bit 9 (512): eSCO S4 (and T2) Settings Supported (required by Android AG for 16kHz mSBC)
         // AT+BAC=1,2 advertises CVSD (1) + Wideband mSBC (2) to Android AG.
         let init_cmds = [
-            "AT+BRSF=159\r",
+            "AT+BRSF=671\r",
             "AT+BAC=1,2\r",
             "AT+CIND=?\r",
             "AT+CIND?\r",
@@ -72,7 +75,13 @@ pub(crate) fn spawn_rfcomm_slc_session(
             if rfcomm_write_all(&afd, cmd.as_bytes()).await.is_err() {
                 break;
             }
-            let _ = read_until_ok_or_timeout(&afd, &mut line_buf, &mut tracker, &negotiated_codec, 1800).await;
+            let ok = read_until_ok_or_timeout(&afd, &mut line_buf, &mut tracker, &negotiated_codec, 1800).await;
+            if *cmd == "AT+BAC=1,2\r" {
+                eprintln!(
+                    "[pstn-bridge] HFP AT+BAC=1,2 (CVSD+mSBC) -> {}",
+                    if ok { "OK" } else { "FAILED_OR_TIMEOUT" }
+                );
+            }
             if *cmd == "AT+CMER=3,0,0,1\r" {
                 if let Ok(mut g) = state.lock() {
                     if let Some(ref mut rf) = g.rfcomm {
@@ -227,11 +236,15 @@ async fn read_until_ok_or_timeout(
                 if !line_buf.is_empty() {
                     let line = String::from_utf8_lossy(line_buf).trim().to_string();
                     line_buf.clear();
-                    if line.starts_with("+CIND:") {
+                    if line.starts_with("+BRSF:") {
+                        eprintln!("[pstn-bridge] HFP AG features: {}", line);
+                    } else if line.starts_with("+CIND:") {
                         tracker.apply_cind_test(&line);
                         tracker.apply_cind_read(&line);
                     } else if let Some(codec) = parse_bcs_codec(&line) {
                         negotiated_codec.store(codec, Ordering::Relaxed);
+                        let label = if codec == HFP_CODEC_MSBC { "mSBC-16kHz" } else { "CVSD-8kHz" };
+                        eprintln!("[pstn-bridge] HFP codec selected by phone (init): +BCS:{} ({})", codec, label);
                         let reply = format!("AT+BCS={}\r", codec);
                         let _ = rfcomm_write_all(afd, reply.as_bytes()).await;
                     }

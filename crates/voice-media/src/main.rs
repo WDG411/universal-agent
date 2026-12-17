@@ -404,12 +404,18 @@ fn load_speech_components(load_both_vads: bool, quiet: bool) -> LoadedSpeechComp
     let sensevoice_dir = env::var("SENSEVOICE_MODEL_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(&home).join("local-asr/models/sense-voice"));
+    let sensevoice_lang = env::var("SENSEVOICE_LANGUAGE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "zh".to_string());
     let offline_asr: Option<Arc<dyn OfflineAsrEngine>> = if sensevoice_dir.is_dir() {
-        match SenseVoiceOfflineAsr::load(runtime.clone(), &sensevoice_dir, 4, "auto", true) {
+        match SenseVoiceOfflineAsr::load(runtime.clone(), &sensevoice_dir, 4, &sensevoice_lang, true) {
             Ok(rec) => {
                 if !quiet {
                     println!(
-                        "agent-react voice-media loaded SenseVoiceSmall from {}",
+                        "agent-react voice-media loaded SenseVoiceSmall (lang={}) from {}",
+                        sensevoice_lang,
                         sensevoice_dir.display()
                     );
                 }

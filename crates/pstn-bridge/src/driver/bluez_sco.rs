@@ -291,8 +291,8 @@ pub fn spawn_sco_call_pump(
             let mut conn_fd: Option<RawFd> = None;
             let mut active_codec: u8 = HFP_CODEC_CVSD;
             let mut sco_mtu: usize = 48;
-            let mut tx_pcm_16k: VecDeque<i16> = VecDeque::with_capacity(6400);
-            let mut tx_ring_bytes: VecDeque<u8> = VecDeque::with_capacity(4800);
+            let mut tx_pcm_16k: VecDeque<i16> = VecDeque::with_capacity(9600);
+            let mut tx_ring_bytes: VecDeque<u8> = VecDeque::with_capacity(9600);
             let mut rx_accum_16k: Vec<i16> = Vec::with_capacity(640);
             let mut last_connect_attempt = Instant::now() - Duration::from_secs(2);
             let mut last_silence_tick = Instant::now();
@@ -307,27 +307,28 @@ pub fn spawn_sco_call_pump(
                         continue;
                     }
                     if active_codec == HFP_CODEC_MSBC && msbc.is_some() {
-                        // Bound queued 16kHz audio to ~200ms (3200 samples) to keep latency tight.
-                        if tx_pcm_16k.len() > 3200 {
-                            let drop_n = tx_pcm_16k.len() - 1600;
+                        // Bound queued 16kHz audio to ~600ms (9600 samples) so initial TTS bursts
+                        // are never head-truncated while keeping runaway latency capped.
+                        if tx_pcm_16k.len() > 9600 {
+                            let drop_n = tx_pcm_16k.len() - 4800;
                             tx_pcm_16k.drain(..drop_n);
                         }
                         tx_pcm_16k.extend(samples_16k);
                         encode_pending_msbc_tx(&mut msbc, &mut tx_pcm_16k, &mut tx_ring_bytes);
-                        if tx_ring_bytes.len() > MSBC_H2_PACKET_BYTES * 26 {
-                            let drop_pkts = (tx_ring_bytes.len() / MSBC_H2_PACKET_BYTES) - 12;
+                        if tx_ring_bytes.len() > MSBC_H2_PACKET_BYTES * 80 {
+                            let drop_pkts = (tx_ring_bytes.len() / MSBC_H2_PACKET_BYTES) - 40;
                             tx_ring_bytes.drain(..drop_pkts * MSBC_H2_PACKET_BYTES);
                         }
                     } else {
-                        // CVSD fallback: resample 16kHz -> 8kHz s16le bytes.
+                        // CVSD fallback: resample 16kHz -> 8kHz s16le bytes (~600ms cap = 9600B).
                         cvsd_tx_resampler.resample_mono(
                             &samples_16k,
                             16_000,
                             8_000,
                             &mut cvsd_tx_8k_tmp,
                         );
-                        if tx_ring_bytes.len() > 3200 {
-                            let drop_n = (tx_ring_bytes.len() - 1600) & !1usize;
+                        if tx_ring_bytes.len() > 9600 {
+                            let drop_n = (tx_ring_bytes.len() - 4800) & !1usize;
                             tx_ring_bytes.drain(..drop_n);
                         }
                         for &s in &cvsd_tx_8k_tmp {

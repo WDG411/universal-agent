@@ -345,12 +345,12 @@ pub async fn handle_client_control_frame(
                 let tx = turn_tx.clone();
                 let cancel = session_cancel.clone();
                 tokio::spawn(async move {
-                    // Brief media-path settle delay (250ms) so Bluetooth SCO / carrier audio is
-                    // open before speaking the configured outbound opening line; never cancelled
-                    // merely because the remote party said a brief pickup "喂/嗯".
+                    // Media-path settle delay (550ms) so carrier VoLTE/CSFB cut-through, Bluetooth
+                    // SCO audio routing, and handset ear-lift are ready before speaking the
+                    // configured outbound opening line; never cancelled by a brief pickup "喂/嗯".
                     tokio::select! {
                         _ = cancel.cancelled() => return,
-                        _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                        _ = tokio::time::sleep(Duration::from_millis(550)) => {}
                     }
                     let should_speak = {
                         let st = st_ref.lock().unwrap_or_else(|e| e.into_inner());

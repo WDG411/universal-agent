@@ -64,6 +64,32 @@ impl GatewayApp {
             Ok(v) => v,
             Err(resp) => return resp,
         };
+        if let Some(pg) = self.pg.clone() {
+            let remote_text = prepared.user_text.trim().to_string();
+            if !remote_text.is_empty() {
+                let thread_id = conv_id.clone();
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        if let Ok(Some(active_call_id)) =
+                            crate::domains::pstn::recording_store::find_active_call_id_by_thread(
+                                &pg, &thread_id,
+                            )
+                            .await
+                        {
+                            let _ = crate::domains::pstn::store::append_call_event(
+                                &pg,
+                                &active_call_id,
+                                "remote_asr",
+                                "remote",
+                                &remote_text,
+                                "{}",
+                            )
+                            .await;
+                        }
+                    });
+                }
+            }
+        }
         let url = match prepared.stream_req.chat_completions_url() {
             Ok(u) => u,
             Err(err) => return HttpResponse::error(400, "INVALID_UPSTREAM", &err),
