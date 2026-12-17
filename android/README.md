@@ -58,7 +58,7 @@ com.agentreact.android
     ├── knowledge/                     # KnowledgeViewModel（KnowledgeDialogState）、KnowledgeScreen（受控开关关闭时全页面隐藏）
     ├── models/                        # ModelsViewModel（ModelsDialogState）、ModelsScreen
     ├── console/                       # ConsoleViewModel（ConsoleDialogState）、ConsoleScreen + tabs/ 8 个独立 Tab 文件（含 TtsTab）
-    ├── settings/                      # SettingsScreen（8 子页含 SettingsPstnSubPage、SettingsPstnDialogs [基于 FlFormSheet]、SettingsVoiceSubPage）、VoicePreviewController
+    ├── settings/                      # SettingsScreen（8 子页含 SettingsProfileSubPage [个人信息/改名/改密]、SettingsPstnSubPage、SettingsPstnDialogs [基于 FlFormSheet]、SettingsVoiceSubPage）、VoicePreviewController
     ├── voice/                         # VoiceCallScreen、PstnCallSetupSheet、PstnGatewayStatusCard、PstnContactsPickerCard、PstnCallMonitorOverlay、PstnRecordingMiniPlayer、PstnCallReplaySheet、PstnAssetsCards、PstnPersonaEditorCard
     └── theme/                         # Theme、FlClashComponents、FlDialogs（FlFormSheet/FlConfirmDialog/FlTagPill）、FlDataTable、FeedbackComponents（AppMessageHost/AppFeedbackController/LocalAppFeedback）
 ```

@@ -28,14 +28,13 @@ import javax.crypto.spec.GCMParameterSpec
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "agent_voice_prefs")
 
-private const val DEFAULT_SERVER_URL = "https://agent.wdg.ccwu.cc"
+const val DEFAULT_SERVER_URL = "https://agent.wdg.ccwu.cc"
 const val DEFAULT_ASR_MODEL_ID = "local:sensevoice-small"
 const val DEFAULT_SYSTEM_VOICE_ID = "local:edge-tts:zh-CN-XiaoxiaoNeural"
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
 data class AppPreferences(
-    val serverUrl: String = DEFAULT_SERVER_URL,
     val accessToken: String = "",
     val refreshToken: String = "",
     val username: String = "",
@@ -175,7 +174,6 @@ class PreferencesStore(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
 
     private object Keys {
-        val SERVER_URL = stringPreferencesKey("server_url")
         val ACCESS_TOKEN = stringPreferencesKey("access_token")
         val REFRESH_TOKEN = stringPreferencesKey("refresh_token")
         val USERNAME = stringPreferencesKey("username")
@@ -194,8 +192,6 @@ class PreferencesStore(private val context: Context) {
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
-        val rawUrl = prefs[Keys.SERVER_URL]?.trim()?.trimEnd('/')
-        val normalizedUrl = if (rawUrl.isNullOrBlank()) DEFAULT_SERVER_URL else rawUrl
         val rawAsr = prefs[Keys.SELECTED_ASR_ID]?.takeIf { it.isNotBlank() }
         val normalizedAsr = if (rawAsr == null || rawAsr == "local:sherpa-streaming-zipformer") DEFAULT_ASR_MODEL_ID else rawAsr
         val normalizedVoice = prefs[Keys.SELECTED_VOICE_ID]?.takeIf { it.isNotBlank() } ?: DEFAULT_SYSTEM_VOICE_ID
@@ -211,7 +207,6 @@ class PreferencesStore(private val context: Context) {
             }
             ?: emptyMap()
         AppPreferences(
-            serverUrl = normalizedUrl,
             accessToken = TokenCipher.decrypt(prefs[Keys.ACCESS_TOKEN] ?: ""),
             refreshToken = TokenCipher.decrypt(prefs[Keys.REFRESH_TOKEN] ?: ""),
             username = prefs[Keys.USERNAME] ?: "",
@@ -231,8 +226,11 @@ class PreferencesStore(private val context: Context) {
         )
     }
 
-    suspend fun updateServerUrl(url: String) {
-        context.dataStore.edit { it[Keys.SERVER_URL] = url.trim().trimEnd('/') }
+    suspend fun updateUsername(username: String) {
+        val cleaned = username.trim()
+        if (cleaned.isNotEmpty()) {
+            context.dataStore.edit { it[Keys.USERNAME] = cleaned }
+        }
     }
 
     suspend fun saveSession(token: String, username: String, refreshToken: String = "") {

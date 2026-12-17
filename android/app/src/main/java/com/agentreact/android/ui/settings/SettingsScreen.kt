@@ -49,6 +49,7 @@ import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.ModelMetaResponse
 import com.agentreact.android.core.network.ThemeMode
+import com.agentreact.android.core.network.UserInfo
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.update.UpdateInfo
 import com.agentreact.android.core.update.UpdateState
@@ -62,7 +63,7 @@ import java.io.File
 
 internal enum class SettingsSubPage(val title: String) {
     HOME("设置"),
-    ACCOUNT("账号与服务"),
+    PROFILE("个人信息"),
     MODELS("模型目录"),
     KNOWLEDGE("知识库管理"),
     APPEARANCE("外观"),
@@ -87,6 +88,9 @@ private enum class SettingsHomeDialog {
 
 data class SettingsUiState(
     val prefs: AppPreferences,
+    val currentUser: UserInfo? = null,
+    val profileBusy: Boolean = false,
+    val profileError: String? = null,
     val knowledgeEnabled: Boolean = true,
     val knowledgeBases: List<KnowledgeBaseItem>,
     val modelCatalog: ModelMetaResponse? = null,
@@ -102,9 +106,12 @@ data class SettingsActions(
     val onBack: () -> Unit,
     val onRefreshAll: () -> Unit,
     val onEnsureCurrentUserLoaded: () -> Unit = {},
+    val onRefreshCurrentUser: () -> Unit = onEnsureCurrentUserLoaded,
     val onRefreshVoiceConfig: () -> Unit = onRefreshAll,
-    val onSaveServerUrl: (String) -> Unit,
+    val onUpdateProfile: (displayName: String, onSuccess: () -> Unit) -> Unit = { _, _ -> },
+    val onChangePassword: (oldPassword: String, newPassword: String, onSuccess: () -> Unit) -> Unit = { _, _, _ -> },
     val onClearStatusMessage: () -> Unit = {},
+    val onClearProfileError: () -> Unit = {},
     val onLogout: () -> Unit,
     val onSelectVoice: (voiceId: String, isSystem: Boolean) -> Unit,
     val onPreviewVoice: (voiceId: String, isSystem: Boolean, customText: String?) -> Unit,
@@ -196,6 +203,7 @@ fun SettingsScreen(
     LaunchedEffect(activeSubPage) {
         when (activeSubPage) {
             SettingsSubPage.HOME -> actions.onEnsureCurrentUserLoaded()
+            SettingsSubPage.PROFILE -> actions.onRefreshCurrentUser()
             SettingsSubPage.VOICE -> actions.onRefreshVoiceConfig()
             SettingsSubPage.PSTN -> pstnCoordinator.refreshAssets()
             else -> Unit
@@ -248,6 +256,7 @@ fun SettingsScreen(
                 },
                 actions = {
                     if (
+                        activeSubPage == SettingsSubPage.PROFILE ||
                         activeSubPage == SettingsSubPage.MODELS ||
                         activeSubPage == SettingsSubPage.KNOWLEDGE ||
                         activeSubPage == SettingsSubPage.VOICE ||
@@ -256,6 +265,7 @@ fun SettingsScreen(
                         IconButton(
                             onClick = {
                                 when (activeSubPage) {
+                                    SettingsSubPage.PROFILE -> actions.onRefreshCurrentUser()
                                     SettingsSubPage.MODELS -> {
                                         modelsRefreshTick += 1
                                         actions.onRefreshAll()
@@ -280,7 +290,7 @@ fun SettingsScreen(
         ) {
             when (activeSubPage) {
                 SettingsSubPage.HOME -> SettingsHomeSubPage(
-                    username = prefs.username,
+                    username = uiState.currentUser?.username?.ifBlank { prefs.username } ?: prefs.username,
                     knowledgeEnabled = uiState.knowledgeEnabled,
                     canAccessConsole = uiState.canAccessConsole,
                     themeModeShortLabel = themeModeShortLabel,
@@ -293,12 +303,17 @@ fun SettingsScreen(
                     onOpenLogoutDialog = { activeDialog = SettingsHomeDialog.LOGOUT },
                 )
 
-                SettingsSubPage.ACCOUNT -> SettingsAccountSubPage(
+                SettingsSubPage.PROFILE -> SettingsProfileSubPage(
                     prefs = prefs,
-                    knowledgeEnabled = uiState.knowledgeEnabled,
+                    currentUser = uiState.currentUser,
+                    busy = uiState.profileBusy,
                     statusMessage = uiState.statusMessage,
-                    onSaveServerUrl = actions.onSaveServerUrl,
+                    errorMessage = uiState.profileError,
                     onClearStatusMessage = actions.onClearStatusMessage,
+                    onClearErrorMessage = actions.onClearProfileError,
+                    onUpdateProfile = actions.onUpdateProfile,
+                    onChangePassword = actions.onChangePassword,
+                    onOpenLogoutDialog = { activeDialog = SettingsHomeDialog.LOGOUT },
                 )
 
                 SettingsSubPage.MODELS -> ModelsScreen(
@@ -368,8 +383,7 @@ fun SettingsScreen(
         )
 
         SettingsHomeDialog.HELP_FEEDBACK -> SettingsHelpFeedbackDialog(
-            username = prefs.username,
-            serverUrl = prefs.serverUrl,
+            username = uiState.currentUser?.username?.ifBlank { prefs.username } ?: prefs.username,
             onDismiss = { activeDialog = SettingsHomeDialog.NONE },
             onCheckUpdate = {
                 activeDialog = SettingsHomeDialog.NONE
@@ -430,9 +444,9 @@ private fun SettingsHomeSubPage(
             SettingsGroupSection(label = "账户") {
                 SettingsListRow(
                     icon = Icons.Rounded.PersonOutline,
-                    title = "账号与服务",
+                    title = "个人信息",
                     trailingText = username.ifBlank { "已登录" },
-                    onClick = { onOpenSubPage(SettingsSubPage.ACCOUNT) },
+                    onClick = { onOpenSubPage(SettingsSubPage.PROFILE) },
                 )
                 SettingsRowDivider()
                 SettingsListRow(

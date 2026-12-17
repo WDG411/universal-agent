@@ -158,7 +158,7 @@ fun AppShell(viewModel: AppShellViewModel) {
         }
     }
 
-    LaunchedEffect(isLoggedIn, prefs.serverUrl, prefs.username) {
+    LaunchedEffect(isLoggedIn, prefs.username) {
         if (isLoggedIn) {
             viewModel.onAuthContextActive()
             if (

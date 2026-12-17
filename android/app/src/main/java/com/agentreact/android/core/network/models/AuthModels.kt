@@ -45,6 +45,8 @@ data class UserInfo(
     val role: String = "",
     val roles: List<String> = emptyList(),
     val permissions: List<String> = emptyList(),
+    @SerialName("is_active") val isActive: Boolean = true,
+    @SerialName("created_at") val createdAt: String = "",
 ) {
     val isAdmin: Boolean
         get() = role.equals("admin", ignoreCase = true) ||

@@ -21,30 +21,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,89 +51,7 @@ import com.agentreact.android.core.update.UpdateState
 import com.agentreact.android.ui.theme.ACCENT_PALETTE_OPTIONS
 import com.agentreact.android.ui.theme.FlSettingRow
 import com.agentreact.android.ui.theme.FlTonalCard
-import com.agentreact.android.ui.theme.LocalAppFeedback
 import java.io.File
-
-@Composable
-internal fun SettingsAccountSubPage(
-    prefs: AppPreferences,
-    knowledgeEnabled: Boolean = true,
-    statusMessage: String?,
-    onSaveServerUrl: (String) -> Unit,
-    onClearStatusMessage: () -> Unit = {},
-) {
-    var serverDraft by remember(prefs.serverUrl) { mutableStateOf(prefs.serverUrl) }
-    var editingServer by remember { mutableStateOf(false) }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            FlTonalCard(modifier = Modifier.fillMaxWidth()) {
-                FlSettingRow(
-                    icon = Icons.Rounded.AccountCircle,
-                    title = prefs.username.ifBlank { "已登录账号" },
-                    subtitle = if (knowledgeEnabled) "已连接，对话与知识库同步中" else "已连接，对话数据同步中",
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                )
-                FlSettingRow(
-                    icon = Icons.Rounded.Cloud,
-                    title = "服务端地址（IPv6 优先）",
-                    subtitle = prefs.serverUrl,
-                    trailing = {
-                        TextButton(onClick = { editingServer = !editingServer }) {
-                            Text(if (editingServer) "收起" else "修改")
-                        }
-                    },
-                )
-                AnimatedVisibility(visible = editingServer) {
-                    Column(modifier = Modifier.padding(top = 6.dp)) {
-                        OutlinedTextField(
-                            value = serverDraft,
-                            onValueChange = { serverDraft = it },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            label = { Text("后端 URL（如 https://agent.wdg.ccwu.cc）") },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(
-                            onClick = {
-                                onSaveServerUrl(serverDraft)
-                                editingServer = false
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("保存服务端地址")
-                        }
-                    }
-                }
-                val appFeedback = LocalAppFeedback.current
-                LaunchedEffect(statusMessage, appFeedback) {
-                    val msg = statusMessage?.trim()
-                    if (!msg.isNullOrEmpty() && appFeedback != null) {
-                        appFeedback.showSuccess(msg)
-                        onClearStatusMessage()
-                    }
-                }
-                if (appFeedback == null && !statusMessage.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = statusMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-        }
-    }
-}
 
 @Composable
 internal fun SettingsAppearanceSubPage(

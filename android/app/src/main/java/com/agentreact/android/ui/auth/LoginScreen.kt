@@ -31,11 +31,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
@@ -69,7 +66,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentreact.android.BuildConfig
 import com.agentreact.android.ui.theme.AppMonoTypography
@@ -90,29 +86,26 @@ private enum class AuthTabMode(val label: String) {
 
 @Composable
 fun LoginScreen(
-    initialServerUrl: String,
     initialUsername: String,
     isLoading: Boolean,
     errorMessage: String?,
-    onLogin: (serverUrl: String, username: String, password: String) -> Unit,
+    onLogin: (username: String, password: String) -> Unit,
     isSendingCode: Boolean = false,
     infoMessage: String? = null,
-    onSendVerificationCode: (serverUrl: String, email: String, onSent: () -> Unit) -> Unit = { _, _, _ -> },
+    onSendVerificationCode: (email: String, onSent: () -> Unit) -> Unit = { _, _ -> },
     onRegister: (
-        serverUrl: String,
         username: String,
         displayName: String,
         email: String,
         password: String,
         verificationCode: String,
-    ) -> Unit = { _, _, _, _, _, _ -> },
+    ) -> Unit = { _, _, _, _, _ -> },
     onClearMessages: () -> Unit = {},
 ) {
     val onToggleTheme = LocalOnToggleTheme.current
     val semantics = LocalSemanticColors.current
 
     var mode by remember { mutableStateOf(AuthTabMode.LOGIN) }
-    var serverUrl by remember(initialServerUrl) { mutableStateOf(initialServerUrl) }
     var username by remember(initialUsername) { mutableStateOf(initialUsername) }
     var displayName by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
@@ -120,7 +113,6 @@ fun LoginScreen(
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
-    var showServerEditor by remember { mutableStateOf(false) }
     var cooldownSeconds by remember { mutableIntStateOf(0) }
     var localPasswordError by remember { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
@@ -132,9 +124,8 @@ fun LoginScreen(
         }
     }
 
-    val canSubmitLogin = !isLoading && serverUrl.isNotBlank() && username.isNotBlank() && password.isNotBlank()
+    val canSubmitLogin = !isLoading && username.isNotBlank() && password.isNotBlank()
     val canSubmitRegister = !isLoading &&
-        serverUrl.isNotBlank() &&
         username.isNotBlank() &&
         email.isNotBlank() &&
         password.isNotBlank() &&
@@ -150,9 +141,9 @@ fun LoginScreen(
         localPasswordError = null
         focusManager.clearFocus()
         if (mode == AuthTabMode.LOGIN) {
-            onLogin(serverUrl, username, password)
+            onLogin(username, password)
         } else {
-            onRegister(serverUrl, username, displayName, email, password, verificationCode)
+            onRegister(username, displayName, email, password, verificationCode)
         }
     }
 
@@ -355,11 +346,11 @@ fun LoginScreen(
                                 )
                                 FilledTonalButton(
                                     onClick = {
-                                        onSendVerificationCode(serverUrl, email) {
+                                        onSendVerificationCode(email) {
                                             cooldownSeconds = 60
                                         }
                                     },
-                                    enabled = !isSendingCode && cooldownSeconds == 0 && email.isNotBlank() && serverUrl.isNotBlank(),
+                                    enabled = !isSendingCode && cooldownSeconds == 0 && email.isNotBlank(),
                                     shape = CircleShape,
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                                 ) {
@@ -447,57 +438,6 @@ fun LoginScreen(
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { triggerSubmit() }),
                             isError = localPasswordError != null,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    // 服务器地址折叠胶囊
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        onClick = { showServerEditor = !showServerEditor },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Cloud,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = if (showServerEditor) "收起服务器设置" else serverUrl,
-                                style = AppMonoTypography.monoSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Icon(
-                                imageVector = if (showServerEditor) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = showServerEditor,
-                        enter = expandVertically(tween(AppMotion.SurfaceEnterMs)) + fadeIn(tween(AppMotion.SurfaceEnterMs)),
-                        exit = shrinkVertically(tween(AppMotion.SurfaceExitMs)) + fadeOut(tween(AppMotion.SurfaceExitMs)),
-                    ) {
-                        OutlinedTextField(
-                            value = serverUrl,
-                            onValueChange = { serverUrl = it },
-                            singleLine = true,
-                            shape = FlInnerShape,
-                            colors = fieldColors,
-                            label = { Text("后端地址（如 https://agent.wdg.ccwu.cc）") },
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }

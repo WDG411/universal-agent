@@ -31,23 +31,21 @@ internal fun LoginRoute(
 ) {
     val sessionState by viewModel.sessionCoordinator.state.collectAsState()
     LoginScreen(
-        initialServerUrl = prefs.serverUrl,
         initialUsername = prefs.username,
         isLoading = sessionState.loginLoading,
         errorMessage = sessionState.loginError,
-        onLogin = { serverUrl, username, password ->
+        onLogin = { username, password ->
             onLoginRequested()
-            viewModel.sessionCoordinator.login(serverUrl, username, password)
+            viewModel.sessionCoordinator.login(username, password)
         },
         isSendingCode = sessionState.sendingCode,
         infoMessage = sessionState.loginInfo,
-        onSendVerificationCode = { serverUrl, email, onSent ->
-            viewModel.sessionCoordinator.sendVerificationCode(serverUrl, email, onSent)
+        onSendVerificationCode = { email, onSent ->
+            viewModel.sessionCoordinator.sendVerificationCode(email, onSent)
         },
-        onRegister = { serverUrl, username, displayName, email, password, verificationCode ->
+        onRegister = { username, displayName, email, password, verificationCode ->
             onLoginRequested()
             viewModel.sessionCoordinator.register(
-                serverUrl = serverUrl,
                 username = username,
                 displayName = displayName,
                 email = email,
@@ -180,6 +178,9 @@ internal fun SettingsRoute(
     SettingsScreen(
         uiState = SettingsUiState(
             prefs = prefs,
+            currentUser = sessionState.currentUser,
+            profileBusy = sessionState.profileBusy,
+            profileError = sessionState.profileError,
             knowledgeEnabled = sessionState.knowledgeEnabled,
             knowledgeBases = sessionState.knowledgeBases,
             modelCatalog = sessionState.modelCatalog,
@@ -194,10 +195,13 @@ internal fun SettingsRoute(
             onBack = onBack,
             onOpenConsole = onOpenConsole,
             onRefreshAll = viewModel::refreshAll,
-            onEnsureCurrentUserLoaded = viewModel.sessionCoordinator::ensureCurrentUserLoaded,
+            onEnsureCurrentUserLoaded = { viewModel.sessionCoordinator.ensureCurrentUserLoaded(forceRefresh = false) },
+            onRefreshCurrentUser = { viewModel.sessionCoordinator.ensureCurrentUserLoaded(forceRefresh = true) },
             onRefreshVoiceConfig = viewModel.sessionCoordinator::refreshVoiceConfig,
-            onSaveServerUrl = viewModel.sessionCoordinator::saveServerUrl,
+            onUpdateProfile = viewModel.sessionCoordinator::updateProfile,
+            onChangePassword = viewModel.sessionCoordinator::changePassword,
             onClearStatusMessage = viewModel.sessionCoordinator::clearSettingsStatus,
+            onClearProfileError = viewModel.sessionCoordinator::clearProfileError,
             onLogout = onLogout,
             onSelectVoice = { id, isSystem -> viewModel.updateVoiceSelection(voiceId = id, isSystem = isSystem) },
             onPreviewVoice = { id, isSystem, text -> viewModel.voicePreviewController.startPreview(id, isSystem, text) },

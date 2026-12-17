@@ -11,7 +11,7 @@
 - **统一系统反馈与弹窗组件**：全应用异步提示收敛至顶部居中自适应悬浮圆胶囊 `AppMessageHost`（浅色高光白 / 深色精致炭灰微描边与柔光阴影、语义微光圆形徽章、弹簧缩放动效、上滑关闭与 `hostStack` 多窗口栈防遮挡协调），编辑表单与破坏性确认弹窗统一使用 `FlFormSheet` 与 `FlConfirmDialog`。
 - **实时流式对话与 HITL**：统一 POST-SSE 协议（`SseStreamClient`），支持弱网重连、旁路合规拦截卡片、工具调用追踪、人工决策恢复与按会话持久化的已挂载知识库（`PreferencesStore`）。
 - **知识库、模型控制台与系统管理**：覆盖个人知识库管理与召回预览（当管理员关闭 `knowledge_entry` 受控开关时全页面自动隐藏知识库入口）、多租户模型平台配置及 8 标签页 RBAC 管理控制台（含本地 GPU TTS 引擎切换与启停）；模型平台 API Key、用户密码与 SMTP 密码均采用 SEC-02 三段点分混合信封（`enc:v1:<ek>.<iv>.<ct>`）本地解密回显（默认实心圆密码掩码，点眼睛图标一键切换明文，未改动不误提交）。
-- **在线站点与自动更新**：默认接入 `https://agent.wdg.ccwu.cc`，客户端内置版本检查与 `android-dev` Pre-release 自动更新。
+- **在线站点与个人账号管理**：固定直连 `https://agent.wdg.ccwu.cc`（登录页与设置页不暴露服务端地址配置），提供独立「个人信息」子页支持查看资料、修改用户名（`PATCH /api/auth/me`）与修改密码（`POST /api/auth/change-password`），内置版本检查与 `android-dev` Pre-release 自动更新。
 
 ## 目录说明
 

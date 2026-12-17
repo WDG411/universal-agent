@@ -29,6 +29,8 @@ data class SessionUiState(
     val loginError: String? = null,
     val loginInfo: String? = null,
     val settingsStatus: String? = null,
+    val profileBusy: Boolean = false,
+    val profileError: String? = null,
     val knowledgeEnabled: Boolean = true,
     val knowledgeBases: List<KnowledgeBaseItem> = emptyList(),
     val modelCatalog: ModelMetaResponse? = null,
@@ -79,11 +81,11 @@ class SessionCoordinator(
         _state.update { it.copy(loginError = null, loginInfo = null) }
     }
 
-    fun login(serverUrl: String, username: String, password: String) {
+    fun login(username: String, password: String) {
         scope.launch {
             _state.update { it.copy(loginLoading = true, loginError = null, loginInfo = null) }
             runCatching {
-                authRepository.login(serverUrl = serverUrl, username = username, password = password)
+                authRepository.login(username = username, password = password)
             }.onSuccess { session ->
                 _state.update {
                     it.copy(
@@ -106,7 +108,7 @@ class SessionCoordinator(
         }
     }
 
-    fun sendVerificationCode(serverUrl: String, email: String, onSent: () -> Unit = {}) {
+    fun sendVerificationCode(email: String, onSent: () -> Unit = {}) {
         val trimmedEmail = email.trim()
         if (trimmedEmail.isBlank() || !trimmedEmail.contains("@")) {
             _state.update { it.copy(loginError = "请先输入有效的邮箱地址", loginInfo = null) }
@@ -115,7 +117,7 @@ class SessionCoordinator(
         scope.launch {
             _state.update { it.copy(sendingCode = true, loginError = null, loginInfo = null) }
             runCatching {
-                authRepository.sendVerificationCode(serverUrl = serverUrl, email = trimmedEmail)
+                authRepository.sendVerificationCode(email = trimmedEmail)
             }.onSuccess { resp ->
                 val minutes = (resp.expiresIn / 60).coerceAtLeast(1)
                 _state.update {
@@ -138,7 +140,6 @@ class SessionCoordinator(
     }
 
     fun register(
-        serverUrl: String,
         username: String,
         displayName: String,
         email: String,
@@ -149,7 +150,6 @@ class SessionCoordinator(
             _state.update { it.copy(loginLoading = true, loginError = null, loginInfo = null) }
             runCatching {
                 authRepository.register(
-                    serverUrl = serverUrl,
                     username = username,
                     displayName = displayName,
                     email = email,
@@ -194,8 +194,8 @@ class SessionCoordinator(
         }
     }
 
-    fun ensureCurrentUserLoaded() {
-        if (_state.value.currentUser != null) return
+    fun ensureCurrentUserLoaded(forceRefresh: Boolean = false) {
+        if (!forceRefresh && _state.value.currentUser != null) return
         if (prefsProvider().accessToken.isBlank()) return
         if (fetchMeJob?.isActive == true) return
         fetchMeJob = scope.launch {
@@ -331,10 +331,72 @@ class SessionCoordinator(
         }
     }
 
-    fun saveServerUrl(url: String) {
+    fun updateProfile(displayName: String, onSuccess: () -> Unit = {}) {
+        val trimmed = displayName.trim()
+        if (trimmed.length < 2) {
+            _state.update { it.copy(profileError = "用户名长度至少为 2 个字符") }
+            return
+        }
         scope.launch {
-            prefsStore.updateServerUrl(url)
-            _state.update { it.copy(settingsStatus = "已保存服务端地址") }
+            _state.update { it.copy(profileBusy = true, profileError = null) }
+            runCatching { authRepository.updateProfile(trimmed) }
+                .onSuccess { updated ->
+                    val resolvedName = updated.username.ifBlank { trimmed }
+                    _state.update { cur ->
+                        val merged = cur.currentUser?.copy(
+                            username = resolvedName,
+                            displayName = updated.displayName.ifBlank { resolvedName },
+                            email = updated.email.ifBlank { cur.currentUser.email },
+                        ) ?: updated.copy(username = resolvedName)
+                        cur.copy(
+                            currentUser = merged,
+                            profileBusy = false,
+                            profileError = null,
+                            settingsStatus = "个人资料已更新",
+                        )
+                    }
+                    onSuccess()
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            profileBusy = false,
+                            profileError = formatProfileError(err.message, "更新个人资料失败"),
+                        )
+                    }
+                }
+        }
+    }
+
+    fun changePassword(oldPassword: String, newPassword: String, onSuccess: () -> Unit = {}) {
+        if (oldPassword.isEmpty()) {
+            _state.update { it.copy(profileError = "请输入当前登录密码") }
+            return
+        }
+        if (newPassword.length < 8) {
+            _state.update { it.copy(profileError = "新密码长度至少为 8 位") }
+            return
+        }
+        scope.launch {
+            _state.update { it.copy(profileBusy = true, profileError = null) }
+            runCatching { authRepository.changePassword(oldPassword, newPassword) }
+                .onSuccess {
+                    _state.update { it.copy(profileBusy = false, profileError = null) }
+                    onSuccess()
+                    clearSessionInternal(
+                        loginError = null,
+                        notifyServerLogout = false,
+                        loginInfo = "密码已修改，请使用新密码重新登录",
+                    )
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            profileBusy = false,
+                            profileError = formatProfileError(err.message, "修改密码失败"),
+                        )
+                    }
+                }
         }
     }
 
@@ -342,7 +404,29 @@ class SessionCoordinator(
         _state.update { it.copy(settingsStatus = null) }
     }
 
-    private suspend fun clearSessionInternal(loginError: String?, notifyServerLogout: Boolean) {
+    fun clearProfileError() {
+        _state.update { it.copy(profileError = null) }
+    }
+
+    private fun formatProfileError(rawMessage: String?, fallback: String): String {
+        val raw = rawMessage?.trim().orEmpty()
+        return when {
+            raw.contains("old password mismatch", ignoreCase = true) ||
+                raw.contains("INVALID_CREDENTIALS", ignoreCase = true) -> "当前密码不正确，请重新输入"
+            raw.contains("WEAK_PASSWORD", ignoreCase = true) -> "新密码长度至少为 8 位"
+            raw.contains("already", ignoreCase = true) ||
+                raw.contains("duplicate", ignoreCase = true) ||
+                raw.contains("USERNAME_TAKEN", ignoreCase = true) -> "该用户名已被占用，请更换后重试"
+            raw.isNotEmpty() -> "$fallback：$raw"
+            else -> fallback
+        }
+    }
+
+    private suspend fun clearSessionInternal(
+        loginError: String?,
+        notifyServerLogout: Boolean,
+        loginInfo: String? = null,
+    ) {
         fetchMeJob?.cancel()
         fetchMeJob = null
         onSessionCleared()
@@ -351,6 +435,6 @@ class SessionCoordinator(
         } else {
             authRepository.clearSession()
         }
-        _state.value = SessionUiState(loginError = loginError)
+        _state.value = SessionUiState(loginError = loginError, loginInfo = loginInfo)
     }
 }

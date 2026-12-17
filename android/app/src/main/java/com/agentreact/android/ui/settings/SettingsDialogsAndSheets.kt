@@ -83,18 +83,18 @@ internal fun SettingsTermsDialog(
             ) {
                 Text(
                     text = if (knowledgeEnabled) {
-                        "1. 服务范围\n本客户端用于连接你所配置的智能体服务端，提供对话、知识库检索、模型目录配置及实时语音交互能力。"
+                        "1. 服务范围\n本客户端提供智能体对话、知识库检索、模型目录配置及实时语音交互能力。"
                     } else {
-                        "1. 服务范围\n本客户端用于连接你所配置的智能体服务端，提供对话、模型目录配置及实时语音交互能力。"
+                        "1. 服务范围\n本客户端提供智能体对话、模型目录配置及实时语音交互能力。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
                     text = if (knowledgeEnabled) {
-                        "2. 账号与数据同步\n登录凭证仅用于与当前配置的服务端鉴权并同步你的会话记录与知识库配置；修改服务端地址或退出登录后，本地会话状态将按服务端策略更新。"
+                        "2. 账号与数据同步\n登录凭证仅用于身份鉴权并同步你的会话记录与知识库配置；退出登录后本地会话凭证将被立即清除。"
                     } else {
-                        "2. 账号与数据同步\n登录凭证仅用于与当前配置的服务端鉴权并同步你的会话记录与个人配置；修改服务端地址或退出登录后，本地会话状态将按服务端策略更新。"
+                        "2. 账号与数据同步\n登录凭证仅用于身份鉴权并同步你的会话记录与个人配置；退出登录后本地会话凭证将被立即清除。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -122,17 +122,15 @@ internal fun SettingsTermsDialog(
 @Composable
 internal fun SettingsHelpFeedbackDialog(
     username: String,
-    serverUrl: String,
     onDismiss: () -> Unit,
     onCheckUpdate: () -> Unit,
 ) {
     val context = LocalContext.current
     var copiedFeedback by remember { mutableStateOf(false) }
 
-    val diagnosticSummary = remember(username, serverUrl) {
+    val diagnosticSummary = remember(username) {
         buildString {
             appendLine("应用版本：v${BuildConfig.VERSION_NAME} (Build #${BuildConfig.VERSION_CODE})")
-            appendLine("服务端地址：${serverUrl.ifBlank { "未配置" }}")
             append("当前账号：${username.ifBlank { "未登录" }}")
         }
     }
@@ -148,7 +146,7 @@ internal fun SettingsHelpFeedbackDialog(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = "常见问题排查：\n• 若模型或音色列表为空，请先在「账号与服务」确认服务端地址可达后下拉/点击刷新。\n• 若语音通话无声，请检查系统麦克风权限与当前所选播报音色状态。",
+                    text = "常见问题排查：\n• 若模型或音色列表为空，请检查网络连接后下拉或点击右上角刷新。\n• 若语音通话无声，请检查系统麦克风权限与当前所选播报音色状态。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 认证与会话持久层：
- * - 统一管理服务端地址规范化、`/auth/login` 鉴权、`/auth/send-code` 与 `/auth/register` 注册、`agent_refresh` Cookie 提取与本地 DataStore 落盘事务；
+ * - 统一管理 `/auth/login` 鉴权、`/auth/send-code` 与 `/auth/register` 注册、`agent_refresh` Cookie 提取与本地 DataStore 落盘事务；
  * - 提供当前用户信息查询、个人资料更新（PATCH /auth/me）、改密（POST /auth/change-password）、后端登出吊销与本地会话清理能力。
  */
 class AuthRepository(
@@ -32,21 +32,10 @@ class AuthRepository(
     private val onLivePrefsUpdated: ((AppPreferences) -> AppPreferences) -> Unit,
     private val currentPrefsProvider: () -> AppPreferences,
 ) {
-    private suspend fun syncServerUrlIfNeeded(serverUrl: String) {
-        val cleanedUrl = serverUrl.trim().trimEnd('/')
-        if (cleanedUrl.isNotBlank() && cleanedUrl != currentPrefsProvider().serverUrl) {
-            prefsStore.updateServerUrl(cleanedUrl)
-            onLivePrefsUpdated { it.copy(serverUrl = cleanedUrl) }
-        }
-    }
-
     suspend fun login(
-        serverUrl: String,
         username: String,
         password: String,
     ): LoginSessionResult {
-        syncServerUrlIfNeeded(serverUrl)
-
         val session = withContext(Dispatchers.IO) {
             val trimmedUser = username.trim()
             val body = transport.json.encodeToString(LoginRequest(trimmedUser, password))
@@ -83,11 +72,8 @@ class AuthRepository(
     }
 
     suspend fun sendVerificationCode(
-        serverUrl: String,
         email: String,
     ): SendVerificationCodeResponse {
-        syncServerUrlIfNeeded(serverUrl)
-
         return withContext(Dispatchers.IO) {
             val body = transport.json
                 .encodeToString(SendVerificationCodeRequest(email = email.trim()))
@@ -111,15 +97,12 @@ class AuthRepository(
     }
 
     suspend fun register(
-        serverUrl: String,
         username: String,
         displayName: String,
         email: String,
         password: String,
         verificationCode: String,
     ): LoginSessionResult {
-        syncServerUrlIfNeeded(serverUrl)
-
         val session = withContext(Dispatchers.IO) {
             val payload = RegisterRequest(
                 username = username.trim(),
@@ -165,8 +148,17 @@ class AuthRepository(
 
     suspend fun fetchMe(): UserInfo = transport.getJson("/auth/me")
 
-    suspend fun updateProfile(displayName: String): UserInfo =
-        transport.patchJson("/auth/me", UpdateProfileRequest(displayName = displayName.trim()))
+    suspend fun updateProfile(displayName: String): UserInfo {
+        val trimmed = displayName.trim()
+        val updated = transport.patchJson<UpdateProfileRequest, UserInfo>(
+            "/auth/me",
+            UpdateProfileRequest(displayName = trimmed),
+        )
+        val resolvedName = updated.username.ifBlank { trimmed }
+        onLivePrefsUpdated { it.copy(username = resolvedName) }
+        prefsStore.updateUsername(resolvedName)
+        return updated
+    }
 
     suspend fun changePassword(oldPassword: String, newPassword: String): ChangePasswordResponse =
         transport.postJson(

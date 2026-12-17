@@ -7,6 +7,7 @@ import com.agentreact.android.core.contacts.DeviceContactsRepository
 import com.agentreact.android.core.media.DeviceMediaRepository
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.AuthorizedHttpTransport
+import com.agentreact.android.core.network.DEFAULT_SERVER_URL
 import com.agentreact.android.core.network.PreferencesStore
 import com.agentreact.android.core.network.SseStreamClient
 import com.agentreact.android.core.update.AppUpdater
@@ -50,7 +51,7 @@ class AppContainer(
     }
 
     val httpTransport = AuthorizedHttpTransport(
-        baseUrlProvider = { livePrefs.get().serverUrl },
+        baseUrlProvider = { DEFAULT_SERVER_URL },
         tokenProvider = { livePrefs.get().accessToken },
         refreshTokenProvider = { livePrefs.get().refreshToken },
         onTokensRefreshed = { newAccess, newRefresh ->
