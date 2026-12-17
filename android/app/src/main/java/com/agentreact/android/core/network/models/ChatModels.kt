@@ -131,6 +131,7 @@ data class ConversationStreamBody(
     val content: String,
     @SerialName("model_id") val modelId: String? = null,
     @SerialName("kb_ids") val kbIds: List<String> = emptyList(),
+    val models: Map<String, String>? = null,
 )
 
 @Serializable

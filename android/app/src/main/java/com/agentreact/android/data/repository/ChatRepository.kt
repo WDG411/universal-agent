@@ -92,7 +92,7 @@ class ChatRepository(
     }
 
     suspend fun fetchThreadStateJson(threadId: String): String {
-        val element: JsonElement = transport.getJson("/conversations/${encodeSegment(threadId)}/messages")
+        val element: JsonElement = transport.getJson("/chat-thread/state?thread_id=${encodeSegment(threadId)}")
         return withContext(Dispatchers.Default) {
             prettyJson.encodeToString(JsonElement.serializer(), element)
         }
@@ -104,14 +104,17 @@ class ChatRepository(
         onCallCreated: ((Call) -> Unit)? = null,
         onRawFrame: ((SseFrame) -> Unit)? = null,
     ): Flow<ChatSseEvent> {
-        val selectedModel = request.models["chat"]
-            ?: request.models["default"]
+        val selectedModel = request.models["normal"]?.takeIf { it.isNotBlank() }
+            ?: request.models["chat"]?.takeIf { it.isNotBlank() }
+            ?: request.models["chitchat"]?.takeIf { it.isNotBlank() }
+            ?: request.models["default"]?.takeIf { it.isNotBlank() }
             ?: request.models.values.firstOrNull { it.isNotBlank() }
         val payload = json.encodeToString(
             ConversationStreamBody(
                 content = request.message,
                 modelId = selectedModel,
                 kbIds = request.kbIds,
+                models = request.models.takeIf { it.isNotEmpty() },
             ),
         )
         val path = "/conversations/${encodeSegment(request.threadId)}/messages:stream"
@@ -155,14 +158,14 @@ class ChatRepository(
     }
 
     /**
-     * 订阅用户级异步事件流（GET /api/streams/updates）。
+     * 订阅用户级会话异步合规事件流（GET /api/chat/events）。
      */
     fun subscribeComplianceEvents(): Flow<AsyncComplianceViolationEvent> =
         sseClient.subscribeWithBackoff(
             initialBackoffMs = 5_000L,
             maxBackoffMs = 60_000L,
             buildRequest = {
-                transport.buildAuthorizedGetRequest("/streams/updates", accept = "text/event-stream")
+                transport.buildAuthorizedGetRequest("/chat/events", accept = "text/event-stream")
             },
         ).mapNotNull { frame ->
             if (frame.event != "compliance_violation") return@mapNotNull null
