@@ -78,15 +78,17 @@ impl GatewayApp {
             &summary.content,
         )
         .await;
-        if is_first_turn {
+        let auto_title_rx = if is_first_turn {
             self.maybe_spawn_auto_title(
                 &principal.user_id,
                 conv_id,
                 &user_text,
                 &summary.content,
                 &stream_req,
-            );
-        }
+            )
+        } else {
+            None
+        };
         let run_id = format!("run_{}", assistant_msg.id);
         let start_values = turn_state.to_values_json(
             &visited_nodes,
@@ -129,14 +131,26 @@ impl GatewayApp {
             done_values.clone(),
         )
         .await;
+        let mut next_seq = events.len() + 3;
+        if let Some(rx) = auto_title_rx {
+            if let Ok(Ok(Some(title))) =
+                tokio::time::timeout(std::time::Duration::from_secs(4), rx).await
+            {
+                sse.push_str(&Self::format_sse_thread_title(
+                    next_seq, &run_id, conv_id, &title,
+                ));
+                next_seq += 1;
+            }
+        }
         sse.push_str(&Self::format_sse_state_update(
-            events.len() + 3,
+            next_seq,
             &run_id,
             &[],
             &done_values,
         ));
+        next_seq += 1;
         sse.push_str(&Self::format_sse_run_completed(
-            events.len() + 4,
+            next_seq,
             &run_id,
             &assistant_msg.id,
             &summary.finish_reason,
@@ -280,15 +294,17 @@ impl GatewayApp {
                     &summary.content,
                 )
                 .await;
-                if is_first_turn {
+                let auto_title_rx = if is_first_turn {
                     self.maybe_spawn_auto_title(
                         &principal.user_id,
                         conv_id,
                         &user_text,
                         &summary.content,
                         &stream_req,
-                    );
-                }
+                    )
+                } else {
+                    None
+                };
                 visited_nodes.push("llm_stream".to_string());
                 turn_state.total_tokens = summary.total_tokens;
                 turn_state.finish_reason = Some(summary.finish_reason.clone());
@@ -311,6 +327,16 @@ impl GatewayApp {
                 )
                 .await;
                 if client_alive {
+                    if let Some(rx) = auto_title_rx {
+                        if let Ok(Ok(Some(title))) =
+                            tokio::time::timeout(std::time::Duration::from_secs(4), rx).await
+                        {
+                            let title_frame =
+                                Self::format_sse_thread_title(seq, &run_id, conv_id, &title);
+                            seq += 1;
+                            let _ = tx.send(Ok(Bytes::from(title_frame))).await;
+                        }
+                    }
                     let state_done_frame =
                         Self::format_sse_state_update(seq, &run_id, &[], &done_values);
                     seq += 1;

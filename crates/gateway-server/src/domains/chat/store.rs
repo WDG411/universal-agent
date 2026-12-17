@@ -119,24 +119,38 @@ impl PgConversationStore {
     }
 }
 
+fn is_default_thread_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.is_empty()
+        || matches!(
+            trimmed,
+            "新对话" | "新会话" | "新语音对话" | "语音对话" | "New Chat" | "New Conversation" | "Untitled"
+        )
+}
+
 #[async_trait::async_trait]
 impl ConversationStore for PgConversationStore {
     async fn create(&self, conv: Conversation) -> Conversation {
         let uid = parse_pg_user_id(&conv.user_id).unwrap_or(0);
         let title = if conv.title.trim().is_empty() {
-            "新会话"
+            "新对话"
         } else {
             conv.title.trim()
         };
+        let title_source = if is_default_thread_title(title) {
+            "default"
+        } else {
+            "user"
+        };
         let sql = "INSERT INTO conversation.threads (user_id, title, title_source) \
-             VALUES ($1, $2, 'user') \
+             VALUES ($1, $2, $3) \
              RETURNING id::text AS id, user_id::text AS user_id, title, ''::text AS model_id, \
              EXTRACT(EPOCH FROM pinned_at)::bigint AS pinned_epoch, \
              EXTRACT(EPOCH FROM created_at)::bigint AS created_epoch, \
              EXTRACT(EPOCH FROM updated_at)::bigint AS updated_epoch";
         match self
             .pg
-            .query_params(sql, &[&uid, &title])
+            .query_params(sql, &[&uid, &title, &title_source])
             .await
             .ok()
             .and_then(|r| r.into_iter().next())

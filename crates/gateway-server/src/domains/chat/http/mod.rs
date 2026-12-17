@@ -83,6 +83,21 @@ impl GatewayApp {
         )
     }
 
+    pub(crate) fn format_sse_thread_title(
+        seq: usize,
+        run_id: &str,
+        thread_id: &str,
+        title: &str,
+    ) -> String {
+        format!(
+            "id: {}-0\nevent: thread_title\ndata: {{\"type\":\"thread_title\",\"run_id\":{},\"thread_id\":{},\"title\":{}}}\n\n",
+            seq,
+            json_string(run_id),
+            json_string(thread_id),
+            json_string(title),
+        )
+    }
+
     pub(crate) fn format_sse_run_completed(
         seq: usize,
         run_id: &str,

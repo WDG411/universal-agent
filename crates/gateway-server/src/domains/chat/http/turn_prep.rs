@@ -460,8 +460,10 @@ impl GatewayApp {
         })
     }
 
-    /// Spawns a detached background thread on the first turn to auto-generate a short Chinese
-    /// conversation title (`WHERE title_source = 'default'`, never overwriting user-renamed threads).
+    /// Spawns a background task on the first turn to auto-generate a short Chinese conversation
+    /// title (`WHERE title_source = 'default'`, never overwriting user-renamed threads).
+    /// Returns a oneshot receiver carrying the newly applied title so live SSE callers can emit
+    /// `event: thread_title` before closing the stream without blocking indefinitely.
     pub(crate) fn maybe_spawn_auto_title(
         &self,
         user_id: &str,
@@ -469,21 +471,15 @@ impl GatewayApp {
         user_text: &str,
         assistant_text: &str,
         base_req: &StreamChatRequest,
-    ) {
-        let pg = match self.pg.clone() {
-            Some(p) => p,
-            None => return,
-        };
-        let uid = match user_id.parse::<i64>() {
-            Ok(u) => u,
-            Err(_) => return,
-        };
+    ) -> Option<tokio::sync::oneshot::Receiver<Option<String>>> {
+        let pg = self.pg.clone()?;
+        let uid = user_id.parse::<i64>().ok()?;
         if user_text.trim().is_empty() || assistant_text.trim().is_empty() {
-            return;
+            return None;
         }
         let mut title_req = base_req.clone();
         title_req.disable_thinking = true;
-        title_req.max_tokens = Some(32);
+        title_req.max_tokens = Some(48);
         title_req.tools_json = None;
         title_req.include_usage = false;
         title_req.timeout_secs = 20;
@@ -491,12 +487,17 @@ impl GatewayApp {
         let conv_id_owned = conv_id.to_string();
         let user_text_owned = user_text.to_string();
         let assistant_text_owned = assistant_text.to_string();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 let auto_title_prompt =
-                    resolve_system_prompt_value(Some(&pg), &["auto_title"])
-                        .await
-                        .unwrap_or_default();
+                    match resolve_system_prompt_value(Some(&pg), &["auto_title"]).await {
+                        Some(p) if !p.trim().is_empty() => p,
+                        _ => {
+                            let _ = done_tx.send(None);
+                            return;
+                        }
+                    };
                 title_req.messages = ai_runtime::context::build_auto_title_messages(
                     &auto_title_prompt,
                     &user_text_owned,
@@ -505,23 +506,45 @@ impl GatewayApp {
                 .into_iter()
                 .map(|m| StreamChatMessage::new(m.role, m.content))
                 .collect();
-                if let Ok(summary) =
-                    stream_chat_completion_incremental(&title_req, |_| true).await
-                {
-                    if let Some(title) =
-                        ai_runtime::context::sanitize_generated_title(&summary.content)
-                    {
-                        let _ =
-                            crate::modules::conversations_pg::PgConversationExt::apply_auto_title(
+                let applied_title = match stream_chat_completion_incremental(&title_req, |_| true).await {
+                    Ok(summary) => {
+                        if let Some(title) =
+                            ai_runtime::context::sanitize_generated_title(&summary.content)
+                        {
+                            match crate::modules::conversations_pg::PgConversationExt::apply_auto_title(
                                 &pg,
                                 uid,
                                 &conv_id_owned,
                                 &title,
                             )
-                            .await;
+                            .await
+                            {
+                                Ok(true) => Some(title),
+                                Ok(false) => None,
+                                Err(err) => {
+                                    eprintln!(
+                                        "[chat-auto-title] apply_auto_title failed for {}: {}",
+                                        conv_id_owned, err
+                                    );
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        }
                     }
-                }
+                    Err(err) => {
+                        eprintln!(
+                            "[chat-auto-title] LLM title generation failed for {}: {}",
+                            conv_id_owned, err
+                        );
+                        None
+                    }
+                };
+                let _ = done_tx.send(applied_title);
             });
+            return Some(done_rx);
         }
+        None
     }
 }
