@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Base64
 
 /**
  * AI 代打电话全生命周期协调器（仅编排通话与草稿状态）：
@@ -281,6 +282,8 @@ class PstnCallCoordinator(
                     openingLineOverride = openingLineOverride,
                     extraContextOverride = extraContextOverride,
                 )
+                val useRemoteControl = _state.value.remoteControlMode || started.driver != "bluez_hfp"
+                val initialMonitorAudio = _state.value.monitorAudioEnabled || useRemoteControl
                 reducerState = PstnReducerState(
                     ui = _state.value.copy(
                         isStartingCall = false,
@@ -300,7 +303,10 @@ class PstnCallCoordinator(
                         callPhase = "dialing",
                         endReason = "",
                         humanTakeover = false,
+                        monitorAudioEnabled = initialMonitorAudio,
+                        remoteControlMode = useRemoteControl,
                         isSendingWhisper = false,
+                        isTranscribingWhisper = false,
                         elapsedSeconds = 0,
                         captions = emptyList(),
                         dtmfHistory = emptyList(),
@@ -312,6 +318,8 @@ class PstnCallCoordinator(
                     livekitUrl = started.livekitUrl,
                     token = started.token,
                     driverKind = started.driver,
+                    initialListenAudio = initialMonitorAudio,
+                    remoteControlMode = useRemoteControl,
                     onEvent = { ev ->
                         scope.launch { handleObserverEvent(ev) }
                     },
@@ -329,19 +337,49 @@ class PstnCallCoordinator(
         }
     }
 
+    fun toggleMonitorAudio() {
+        val snap = _state.value
+        if (snap.activeCallId == null || PstnCallStateReducer.isTerminalPhase(snap.callPhase)) return
+        val nextEnabled = !snap.monitorAudioEnabled
+        observerTransport.setMonitorAudioEnabled(nextEnabled)
+        updateUi { it.copy(monitorAudioEnabled = nextEnabled) }
+    }
+
+    fun toggleRemoteControlMode() {
+        val snap = _state.value
+        if (snap.activeCallId == null || PstnCallStateReducer.isTerminalPhase(snap.callPhase)) return
+        if (snap.humanTakeover) {
+            updateUi { it.copy(error = "接管通话中暂不支持切换模式，请先交回 AI") }
+            return
+        }
+        val nextRemote = !snap.remoteControlMode
+        val nextMonitorAudio = if (nextRemote) true else snap.monitorAudioEnabled
+        observerTransport.setRemoteControlMode(nextRemote)
+        observerTransport.setMonitorAudioEnabled(nextMonitorAudio)
+        updateUi {
+            it.copy(
+                remoteControlMode = nextRemote,
+                monitorAudioEnabled = nextMonitorAudio,
+                error = null,
+            )
+        }
+    }
+
     fun toggleHumanTakeover() {
         val snap = _state.value
         val callId = snap.activeCallId ?: return
         if (PstnCallStateReducer.isTerminalPhase(snap.callPhase)) return
         val nextActive = !snap.humanTakeover
+        val releaseSco = !snap.remoteControlMode && snap.driverKind == "bluez_hfp"
         scope.launch {
             try {
-                repository.setTakeover(callId, nextActive)
-                observerTransport.sendTakeover(nextActive)
+                repository.setTakeover(callId, nextActive, releaseSco = releaseSco)
+                observerTransport.sendTakeover(nextActive, releaseSco = releaseSco)
                 updateUi {
                     it.copy(
                         humanTakeover = nextActive,
                         callPhase = if (nextActive) "human_takeover" else "active",
+                        monitorAudioEnabled = if (nextActive && !releaseSco) true else it.monitorAudioEnabled,
                         error = null,
                     )
                 }
@@ -399,6 +437,45 @@ class PstnCallCoordinator(
         }
     }
 
+    fun transcribeWhisperPcm16k(
+        pcm16kBytes: ByteArray,
+        speakNow: Boolean,
+        onDraftText: (String) -> Unit,
+    ) {
+        val snap = _state.value
+        if (snap.activeCallId == null || PstnCallStateReducer.isTerminalPhase(snap.callPhase) || snap.humanTakeover) {
+            return
+        }
+        if (pcm16kBytes.isEmpty()) return
+        scope.launch {
+            updateUi { it.copy(isTranscribingWhisper = true, error = null) }
+            try {
+                val base64Pcm = Base64.getEncoder().encodeToString(pcm16kBytes)
+                val resp = repository.transcribePcm16k(base64Pcm)
+                val recognized = resp.text.trim()
+                updateUi { it.copy(isTranscribingWhisper = false) }
+                if (recognized.isEmpty()) {
+                    updateUi { it.copy(error = "未识别到清晰语音，请再说一次") }
+                    return@launch
+                }
+                if (speakNow) {
+                    sendWhisperHint(recognized, speakNow = true)
+                } else {
+                    onDraftText(recognized)
+                }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Exception) {
+                updateUi {
+                    it.copy(
+                        isTranscribingWhisper = false,
+                        error = err.message ?: "耳语语音转写失败",
+                    )
+                }
+            }
+        }
+    }
+
     fun hangUpCall() {
         val snap = _state.value
         val callId = snap.activeCallId ?: return
@@ -420,6 +497,7 @@ class PstnCallCoordinator(
                 callPhase = "idle",
                 humanTakeover = false,
                 isSendingWhisper = false,
+                isTranscribingWhisper = false,
                 error = null,
             ),
             pendingAssistantText = "",
@@ -474,6 +552,7 @@ class PstnCallCoordinator(
                 endReason = reason,
                 humanTakeover = false,
                 isSendingWhisper = false,
+                isTranscribingWhisper = false,
             ),
             pendingAssistantText = "",
         )

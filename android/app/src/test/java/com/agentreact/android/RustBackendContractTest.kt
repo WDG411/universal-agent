@@ -5,14 +5,17 @@ import com.agentreact.android.core.network.ChatSseEvent
 import com.agentreact.android.core.network.ChatThreadItem
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.KnowledgeDocumentItem
+import com.agentreact.android.core.network.PstnTakeoverRequest
 import com.agentreact.android.core.network.SseFrame
 import com.agentreact.android.core.network.SseStreamClient
 import com.agentreact.android.core.network.UserInfo
 import com.agentreact.android.core.network.VoiceConfiguration
+import com.agentreact.android.core.network.VoiceTranscribeResponse
 import com.agentreact.android.core.network.VoiceWebRtcSessionResponse
 import com.agentreact.android.core.update.BackendAndroidRelease
 import com.agentreact.android.data.repository.ChatRepository
 import com.agentreact.android.ui.navigation.SessionUiState
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -154,12 +157,40 @@ class RustBackendContractTest {
 
     @Test
     fun androidReleaseDtoDecodesRustUpdatePayload() {
-        val relRaw = """{"update_available":true,"force_update":false,"version":"0.1.42","version_code":42,"download_url":"https://github.com/WDG411/universal-agent/releases/download/android-dev/universal-agent-android-dev.apk","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","release_notes":"Rust 对齐","mandatory":false,"published_at":"1765641600"}"""
-        val rel = json.decodeFromString<BackendAndroidRelease>(relRaw)
+        val lenientJson = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            coerceInputValues = true
+        }
+        val relRaw = """{"update_available":true,"force_update":false,"version":"0.1.42","version_code":42,"download_url":"https://github.com/WDG411/universal-agent/releases/download/android-dev/universal-agent-android-dev.apk","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","release_notes":"Rust 对齐","mandatory":false,"published_at":"2026-12-17T16:36:21Z"}"""
+        val rel = lenientJson.decodeFromString<BackendAndroidRelease>(relRaw)
         assertEquals(42, rel.buildNumber)
         assertEquals("0.1.42", rel.versionName)
         assertTrue(rel.apkUrl.startsWith("https://github.com/WDG411/universal-agent/releases/download/"))
         assertEquals(64, rel.sha256.length)
         assertNotNull(rel.notes)
+
+        // 兼容历史后端返回数字 published_at 与 null sha256
+        val legacyRaw = """{"version":"0.1.132","version_code":132,"download_url":"https://github.com/WDG411/universal-agent/releases/download/android-dev/universal-agent-android-dev.apk","sha256":null,"published_at":1765641600}"""
+        val legacy = lenientJson.decodeFromString<BackendAndroidRelease>(legacyRaw)
+        assertEquals(132, legacy.buildNumber)
+        assertEquals("", legacy.sha256)
+        assertEquals("1765641600", legacy.publishedAt)
+    }
+
+    @Test
+    fun pstnRemoteTakeoverAndVoiceTranscribeContractsMatchRustGateway() {
+        val reqJson = json.encodeToString(
+            PstnTakeoverRequest(callId = "call_99", active = true, releaseSco = false),
+        )
+        assertTrue(reqJson.contains("\"call_id\":\"call_99\""))
+        assertTrue(reqJson.contains("\"active\":true"))
+        assertTrue(reqJson.contains("\"release_sco\":false"))
+
+        val asrRaw = """{"text":"帮我改成晚上八点","lang":"zh","emotion":"neutral","duration_ms":1840,"asr_ms":112}"""
+        val asr = json.decodeFromString<VoiceTranscribeResponse>(asrRaw)
+        assertEquals("帮我改成晚上八点", asr.text)
+        assertEquals("zh", asr.lang)
+        assertEquals(1840L, asr.durationMs)
     }
 }

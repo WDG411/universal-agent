@@ -112,7 +112,10 @@ data class PstnMonitorUiState(
     val callPhase: String = "idle", // idle | dialing | ringing | active | human_takeover | ended | failed
     val endReason: String = "",
     val humanTakeover: Boolean = false,
+    val monitorAudioEnabled: Boolean = false,
+    val remoteControlMode: Boolean = false,
     val isSendingWhisper: Boolean = false,
+    val isTranscribingWhisper: Boolean = false,
     val elapsedSeconds: Int = 0,
     val captions: List<PstnCaptionLine> = emptyList(),
     val dtmfHistory: List<String> = emptyList(),
@@ -127,13 +130,17 @@ interface PstnObserverTransport {
         livekitUrl: String,
         token: String,
         driverKind: String,
+        initialListenAudio: Boolean = driverKind != "bluez_hfp",
+        remoteControlMode: Boolean = driverKind != "bluez_hfp",
         onEvent: (PstnObserverEvent) -> Unit,
     )
-    fun sendTakeover(active: Boolean)
+    fun sendTakeover(active: Boolean, releaseSco: Boolean = true)
     fun sendDtmf(digits: String)
     fun sendWhisper(text: String, speakNow: Boolean = false)
     fun sendHangup(reason: String = "user_hangup")
-    fun setTakeoverAudioActive(active: Boolean)
+    fun setMonitorAudioEnabled(enabled: Boolean)
+    fun setRemoteControlMode(enabled: Boolean)
+    fun setTakeoverAudioActive(active: Boolean, keepScoAttached: Boolean = false)
     fun close()
 }
 
@@ -143,9 +150,10 @@ interface PstnObserverTransport {
 object PstnCallSignalingParser {
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun encodeTakeover(active: Boolean): JsonObject = buildJsonObject {
+    fun encodeTakeover(active: Boolean, releaseSco: Boolean = true): JsonObject = buildJsonObject {
         put("type", JsonPrimitive("human_takeover"))
         put("active", JsonPrimitive(active))
+        put("release_sco", JsonPrimitive(releaseSco))
     }
 
     fun encodeDtmf(digits: String): JsonObject = buildJsonObject {

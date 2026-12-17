@@ -125,7 +125,11 @@ class AppUpdater(private val context: Context) {
         private val VERSION_CODE_REGEX = Regex("""versionCode[:：\s]+(\d+)""", RegexOption.IGNORE_CASE)
     }
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
     private val apiCheckClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -266,24 +270,45 @@ class AppUpdater(private val context: Context) {
         )
     }
 
+    private sealed interface BackendCheckOutcome {
+        data class UpdateAvailable(val info: UpdateInfo) : BackendCheckOutcome
+        data object AlreadyUpToDate : BackendCheckOutcome
+        data object Unavailable : BackendCheckOutcome
+    }
+
     /**
-     * 优先查询后端 Webhook 缓存的最新版本，若后端尚未收到推送则自动回退到 GitHub Releases API。
+     * 优先查询后端 Webhook 缓存的最新版本：
+     * - 后端返回有效版本且当前已是最新时，直接返回 `Result.success(null)`，绝不回落 GitHub 匿名 API 触发限流 403；
+     * - 仅在后端未缓存或网络不可达时回退到 GitHub Releases API。
      */
     suspend fun checkForUpdate(transport: AuthorizedHttpTransport? = null): Result<UpdateInfo?> =
         withContext(Dispatchers.IO) {
             if (transport != null) {
-                val fromBackend = runCatchingCancellable {
+                val outcome = runCatchingCancellable {
                     transport.executeAuthorized {
                         transport.buildAuthorizedGetRequest("/updates/android/latest?current_version_code=${BuildConfig.VERSION_CODE}")
                     }.use { resp ->
-                        if (!resp.isSuccessful) return@use null
+                        if (!resp.isSuccessful) return@use BackendCheckOutcome.Unavailable
                         val raw = resp.body?.string()?.trim().orEmpty()
-                        if (raw.isBlank() || raw == "null") return@use null
-                        json.decodeFromString(BackendAndroidRelease.serializer(), raw).toUpdateInfoOrNull()
+                        if (raw.isBlank() || raw == "null") return@use BackendCheckOutcome.Unavailable
+                        val release = json.decodeFromString(BackendAndroidRelease.serializer(), raw)
+                        if (release.buildNumber <= 0) return@use BackendCheckOutcome.Unavailable
+                        if (release.buildNumber <= BuildConfig.VERSION_CODE) {
+                            return@use BackendCheckOutcome.AlreadyUpToDate
+                        }
+                        val info = release.toUpdateInfoOrNull()
+                        if (info != null) {
+                            BackendCheckOutcome.UpdateAvailable(info)
+                        } else {
+                            BackendCheckOutcome.Unavailable
+                        }
                     }
-                }.getOrNull()
-                if (fromBackend != null) {
-                    return@withContext Result.success(fromBackend)
+                }.getOrDefault(BackendCheckOutcome.Unavailable)
+
+                when (outcome) {
+                    is BackendCheckOutcome.UpdateAvailable -> return@withContext Result.success(outcome.info)
+                    BackendCheckOutcome.AlreadyUpToDate -> return@withContext Result.success(null)
+                    BackendCheckOutcome.Unavailable -> Unit
                 }
             }
             checkGitHubRelease()

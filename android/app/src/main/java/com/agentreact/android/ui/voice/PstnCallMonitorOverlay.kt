@@ -1,5 +1,9 @@
 package com.agentreact.android.ui.voice
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,13 +24,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Dialpad
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhoneForwarded
 import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.SmartToy
@@ -35,10 +40,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,13 +52,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.agentreact.android.ui.theme.FlInnerShape
 import com.agentreact.android.ui.theme.FlPillShape
 import com.agentreact.android.ui.theme.FlStatusPill
@@ -69,18 +72,32 @@ fun PstnCallMonitorOverlay(
     uiState: PstnMonitorUiState,
     voiceLabel: String,
     onToggleTakeover: () -> Unit,
+    onToggleMonitorAudio: () -> Unit = {},
+    onToggleRemoteControlMode: () -> Unit = {},
     onSendDtmf: (String) -> Unit,
     onSendWhisper: (text: String, speakNow: Boolean) -> Unit,
+    onTranscribeWhisper: (pcm16kBytes: ByteArray, speakNow: Boolean, onDraftText: (String) -> Unit) -> Unit = { _, _, _ -> },
     onHangUp: () -> Unit,
     onDismissEnded: () -> Unit,
     onClearError: () -> Unit = {},
 ) {
+    val context = LocalContext.current
     val appFeedback = LocalAppFeedback.current
     val focusManager = LocalFocusManager.current
     var showKeypad by remember { mutableStateOf(false) }
     var whisperText by remember { mutableStateOf("") }
     var whisperSpeakNow by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    val remoteTakeoverMicLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            onToggleTakeover()
+        } else {
+            appFeedback?.showError("未授予麦克风权限，无法开启远程真身接管对讲")
+        }
+    }
 
     // 进入通话监看页时清理拨号页号码框残留焦点，防止系统输入法延续数字键盘。
     LaunchedEffect(uiState.activeCallId) {
@@ -155,6 +172,61 @@ fun PstnCallMonitorOverlay(
                     )
                 }
 
+                if (!isEnded) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilterChip(
+                            selected = uiState.monitorAudioEnabled,
+                            onClick = onToggleMonitorAudio,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (uiState.monitorAudioEnabled) {
+                                        Icons.AutoMirrored.Rounded.VolumeUp
+                                    } else {
+                                        Icons.AutoMirrored.Rounded.VolumeOff
+                                    },
+                                    contentDescription = if (uiState.monitorAudioEnabled) "关闭实时旁听" else "开启实时旁听",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = if (uiState.monitorAudioEnabled) "实时旁听：开" else "实时旁听：关",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            },
+                        )
+
+                        if (uiState.driverKind == "bluez_hfp") {
+                            FilterChip(
+                                selected = uiState.remoteControlMode,
+                                enabled = !uiState.humanTakeover,
+                                onClick = onToggleRemoteControlMode,
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (uiState.remoteControlMode) {
+                                            Icons.Rounded.PhoneForwarded
+                                        } else {
+                                            Icons.Rounded.BluetoothAudio
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = if (uiState.remoteControlMode) "备用机远程" else "同机蓝牙",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+
                 Text(
                     text = uiState.contactName.ifBlank { uiState.phoneNumber },
                     style = MaterialTheme.typography.headlineSmall,
@@ -198,7 +270,8 @@ fun PstnCallMonitorOverlay(
                     }
                 }
 
-                if (uiState.driverKind == "bluez_hfp" && uiState.humanTakeover && !isEnded) {
+                if (uiState.humanTakeover && !isEnded) {
+                    val isRemoteTalk = uiState.remoteControlMode || uiState.driverKind != "bluez_hfp"
                     Surface(
                         shape = FlInnerShape,
                         color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -210,13 +283,17 @@ fun PstnCallMonitorOverlay(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.BluetoothAudio,
+                                imageVector = if (isRemoteTalk) Icons.Rounded.Mic else Icons.Rounded.BluetoothAudio,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onTertiaryContainer,
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "已释放蓝牙音频到本机听筒，请直接对着手机讲话。",
+                                text = if (isRemoteTalk) {
+                                    "远程真身接管中 · 备用机蓝牙不断连，已开启本机麦克风实时对讲。"
+                                } else {
+                                    "已释放蓝牙音频到本机听筒，请直接对着手机讲话。"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer,
                             )
@@ -322,6 +399,7 @@ fun PstnCallMonitorOverlay(
                         text = whisperText,
                         speakNow = whisperSpeakNow,
                         isSending = uiState.isSendingWhisper,
+                        isTranscribing = uiState.isTranscribingWhisper,
                         onTextChange = { whisperText = it },
                         onToggleSpeakNow = { whisperSpeakNow = !whisperSpeakNow },
                         onSend = {
@@ -329,6 +407,15 @@ fun PstnCallMonitorOverlay(
                             if (trimmed.isNotEmpty()) {
                                 onSendWhisper(trimmed, whisperSpeakNow)
                                 whisperText = ""
+                            }
+                        },
+                        onVoiceWhisperCaptured = { pcmBytes, immediate ->
+                            onTranscribeWhisper(pcmBytes, immediate) { recognized ->
+                                whisperText = if (whisperText.isBlank()) {
+                                    recognized
+                                } else {
+                                    "$whisperText $recognized"
+                                }
                             }
                         },
                     )
@@ -368,7 +455,21 @@ fun PstnCallMonitorOverlay(
                         }
 
                         Button(
-                            onClick = onToggleTakeover,
+                            onClick = {
+                                val needsMic = !uiState.humanTakeover &&
+                                    (uiState.remoteControlMode || uiState.driverKind != "bluez_hfp")
+                                if (needsMic) {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (!granted) {
+                                        remoteTakeoverMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        return@Button
+                                    }
+                                }
+                                onToggleTakeover()
+                            },
                             shape = FlPillShape,
                             colors = if (uiState.humanTakeover) {
                                 ButtonDefaults.buttonColors(
@@ -414,92 +515,6 @@ fun PstnCallMonitorOverlay(
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PstnWhisperInputBar(
-    text: String,
-    speakNow: Boolean,
-    isSending: Boolean,
-    onTextChange: (String) -> Unit,
-    onToggleSpeakNow: () -> Unit,
-    onSend: () -> Unit,
-) {
-    Surface(
-        shape = FlInnerShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = "耳语提词（仅分身可见，对方听不到）",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                FilterChip(
-                    selected = speakNow,
-                    onClick = onToggleSpeakNow,
-                    label = {
-                        Text(
-                            text = if (speakNow) "立即转达" else "下轮融入",
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    },
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = onTextChange,
-                    placeholder = { Text("例如：改约八点半，不去那个馆") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Text,
-                        imeAction = ImeAction.Send,
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onSend = {
-                            if (!isSending && text.isNotBlank()) {
-                                onSend()
-                            }
-                        },
-                    ),
-                    shape = FlInnerShape,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(
-                    onClick = onSend,
-                    enabled = !isSending && text.isNotBlank(),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "发送耳语提词",
-                        tint = if (!isSending && text.isNotBlank()) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                        },
-                    )
                 }
             }
         }

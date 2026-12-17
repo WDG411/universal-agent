@@ -21,6 +21,8 @@ import com.agentreact.android.core.network.PstnStatusResponse
 import com.agentreact.android.core.network.PstnTakeoverRequest
 import com.agentreact.android.core.network.PstnTemplateSaveRequest
 import com.agentreact.android.core.network.PstnWhisperRequest
+import com.agentreact.android.core.network.VoiceTranscribeRequest
+import com.agentreact.android.core.network.VoiceTranscribeResponse
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -220,15 +222,32 @@ class PstnCallRepository(
         throw IOException(extractErrorMessage(err), err)
     }
 
-    suspend fun setTakeover(callId: String, active: Boolean) {
+    suspend fun setTakeover(
+        callId: String,
+        active: Boolean,
+        releaseSco: Boolean = true,
+    ) {
         try {
             transport.postNoContent(
                 path = "/pstn/calls/takeover",
-                body = PstnTakeoverRequest(callId = callId, active = active),
+                body = PstnTakeoverRequest(
+                    callId = callId,
+                    active = active,
+                    releaseSco = releaseSco,
+                ),
             )
         } catch (err: IOException) {
             throw IOException(extractErrorMessage(err), err)
         }
+    }
+
+    suspend fun transcribePcm16k(pcm16kBase64: String): VoiceTranscribeResponse = try {
+        transport.postJson<VoiceTranscribeRequest, VoiceTranscribeResponse>(
+            path = "/voice/transcribe",
+            body = VoiceTranscribeRequest(pcm16kBase64 = pcm16kBase64),
+        )
+    } catch (err: IOException) {
+        throw IOException(extractErrorMessage(err), err)
     }
 
     suspend fun sendDtmf(callId: String, digits: String) {

@@ -24,6 +24,7 @@ com.agentreact.android
 │   │   └── AttachmentMessageComposer.kt # 纯 JVM 12KB 预算截断、扩展名白名单、Markdown 附件块拼装与 formatFileSize
 │   ├── audio/
 │   │   ├── AudioRoute.kt              # 音频路由枚举（SPEAKER / EARPIECE / BLUETOOTH）
+│   │   ├── Pcm16kRecorder.kt          # 16kHz 单声道 16-bit PCM 轻量录音器（供耳语「按住说话」转写）
 │   │   ├── VoicePreviewPlayer.kt      # USAGE_MEDIA 音色试听播放器（全链路 IO 线程释放）
 │   │   ├── PstnRecordingPlayerController.kt # 全局单实例 PSTN 录音播放器（本地 LRU 缓存、拖动、±5s、1.0x~2.0x 倍速与时间轴联动）
 │   │   └── VoiceCallForegroundService.kt # 前台保活服务与 AndroidCallForegroundGuard
@@ -50,7 +51,7 @@ com.agentreact.android
 │   ├── PstnBridgeStatusController.kt  # PSTN 硬件通道状态与 60s 蓝牙配对倒计时控制器
 │   ├── PstnCallStateReducer.kt        # 纯函数 PSTN 通话状态归约器（含终态防串帧保护与结束原因中文化）
 │   ├── PstnCallSignalingParser.kt     # PSTN DataChannel 控制帧、状态事件与 PstnSetupDraft 模型
-│   └── PstnLiveKitObserver.kt         # 基于 NoAudioHandler 的同机蓝牙防抢占监看房间订阅器
+│   └── PstnLiveKitObserver.kt         # 基于 NoAudioHandler 的监看/旁听/备用机免断连远程接管房间传输层
 └── ui/
     ├── auth/                          # LoginScreen（含注册入口与邮箱验证码流程）
     ├── navigation/                    # AppShell（顶层挂载 AppMessageHost 与 PstnCallReplaySheet）、AppShellRoutes、AppShellViewModel、SessionCoordinator、DrawerContent、PstnNavigationRoutes
@@ -59,7 +60,7 @@ com.agentreact.android
     ├── models/                        # ModelsViewModel（ModelsDialogState）、ModelsScreen
     ├── console/                       # ConsoleViewModel（ConsoleDialogState）、ConsoleScreen + tabs/ 8 个独立 Tab 文件（含 TtsTab）
     ├── settings/                      # SettingsScreen（8 子页含 SettingsProfileSubPage [个人信息/改名/改密]、SettingsPstnSubPage、SettingsPstnDialogs [基于 FlFormSheet]、SettingsVoiceSubPage）、VoicePreviewController
-    ├── voice/                         # VoiceCallScreen、PstnCallSetupSheet、PstnGatewayStatusCard、PstnContactsPickerCard、PstnCallMonitorOverlay、PstnRecordingMiniPlayer、PstnCallReplaySheet、PstnAssetsCards、PstnPersonaEditorCard
+    ├── voice/                         # VoiceCallScreen、PstnCallSetupSheet、PstnGatewayStatusCard、PstnContactsPickerCard、PstnCallMonitorOverlay、PstnWhisperInputBar（文字+按住说话耳语）、PstnRecordingMiniPlayer、PstnCallReplaySheet、PstnAssetsCards、PstnPersonaEditorCard
     └── theme/                         # Theme、FlClashComponents、FlDialogs（FlFormSheet/FlConfirmDialog/FlTagPill）、FlDataTable、FeedbackComponents（AppMessageHost/AppFeedbackController/LocalAppFeedback）
 ```
 
