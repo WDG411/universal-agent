@@ -26,27 +26,11 @@ const DEFAULT_MANAGED_APIS: &[ManagedApiSpec] = &[
         default_enabled: true,
     },
     ManagedApiSpec {
-        key: "auth_send_code",
-        method: "POST",
-        path: "/api/auth/send-code",
-        name: "注册邮箱验证码发送",
-        description: "控制是否允许发送注册邮箱验证码。",
-        default_enabled: true,
-    },
-    ManagedApiSpec {
         key: "knowledge_entry",
         method: "ALL",
         path: "/api/knowledge/*",
         name: "知识库功能入口",
         description: "总控开关：关闭后所有用户无法使用知识库管理与对话检索，并停止本机 Milvus 服务；开启后恢复入口并启动 Milvus。",
-        default_enabled: true,
-    },
-    ManagedApiSpec {
-        key: "knowledge_upload",
-        method: "POST",
-        path: "/api/knowledge/document-upload",
-        name: "知识库文档上传",
-        description: "控制是否允许用户上传新的知识库文档。",
         default_enabled: true,
     },
     ManagedApiSpec {

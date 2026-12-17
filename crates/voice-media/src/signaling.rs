@@ -67,6 +67,31 @@ pub enum SignalingPayload {
         code: String,
         message: String,
     },
+    CallState {
+        #[serde(default)]
+        call_id: String,
+        state: String,
+        #[serde(default)]
+        phone_number: String,
+        #[serde(default)]
+        contact_name: String,
+        #[serde(default)]
+        driver: String,
+        #[serde(default)]
+        reason: String,
+        #[serde(default)]
+        duration_ms: u64,
+    },
+    DtmfSent {
+        #[serde(default)]
+        call_id: String,
+        digit: String,
+    },
+    WhisperAck {
+        text: String,
+        #[serde(default)]
+        speak_now: bool,
+    },
 }
 
 /// Uplink client control commands sent from Web/Android participants over LiveKit DataChannel.
@@ -94,6 +119,25 @@ pub enum ClientControlCommand {
     },
     Interrupt,
     SpeechEnd,
+    CallActive {
+        #[serde(default)]
+        opening_line: Option<String>,
+    },
+    HumanTakeover {
+        active: bool,
+    },
+    SendDtmf {
+        digits: String,
+    },
+    WhisperHint {
+        text: String,
+        #[serde(default)]
+        speak_now: bool,
+    },
+    HangupCall {
+        #[serde(default)]
+        reason: Option<String>,
+    },
 }
 
 /// Errors produced when decoding a signaling JSON payload.
@@ -262,6 +306,35 @@ mod tests {
                     message: "CosyVoice2 backend unavailable".to_string(),
                 },
             ),
+            VoiceSignalingEvent::new(
+                12,
+                1_700_000_001_300,
+                SignalingPayload::CallState {
+                    call_id: "call-01".to_string(),
+                    state: "active".to_string(),
+                    phone_number: "13800138000".to_string(),
+                    contact_name: "张师傅".to_string(),
+                    driver: "bluez_hfp".to_string(),
+                    reason: String::new(),
+                    duration_ms: 1500,
+                },
+            ),
+            VoiceSignalingEvent::new(
+                13,
+                1_700_000_001_400,
+                SignalingPayload::DtmfSent {
+                    call_id: "call-01".to_string(),
+                    digit: "0".to_string(),
+                },
+            ),
+            VoiceSignalingEvent::new(
+                14,
+                1_700_000_001_500,
+                SignalingPayload::WhisperAck {
+                    text: "同意改七点".to_string(),
+                    speak_now: true,
+                },
+            ),
         ];
 
         for ev in events {
@@ -306,6 +379,20 @@ mod tests {
             },
             ClientControlCommand::Interrupt,
             ClientControlCommand::SpeechEnd,
+            ClientControlCommand::CallActive {
+                opening_line: Some("您好，请问是快递师傅吗？".to_string()),
+            },
+            ClientControlCommand::HumanTakeover { active: true },
+            ClientControlCommand::SendDtmf {
+                digits: "10#".to_string(),
+            },
+            ClientControlCommand::WhisperHint {
+                text: "同意改七点".to_string(),
+                speak_now: false,
+            },
+            ClientControlCommand::HangupCall {
+                reason: Some("user_hangup".to_string()),
+            },
         ];
 
         for cmd in commands {

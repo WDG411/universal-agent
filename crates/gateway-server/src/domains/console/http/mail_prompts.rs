@@ -64,6 +64,14 @@ const DEFAULT_SYSTEM_PROMPTS: &[PromptDefaultSpec] = &[
         default_content: "你是文档解析修复助手，负责整理原始解析出的 Markdown 文本以便检索：\n1. 纠正明显 OCR 错字、断词与异常硬换行，合并被拆断的自然段。\n2. 规范标题层级、表格、列表与公式排版，去除重复页眉页脚与乱码，完整保留代码块。\n3. 严禁增删或改写原文事实与数据；直接输出修复后的 Markdown，不加解释或外层围栏。",
         allow_empty: false,
     },
+    PromptDefaultSpec {
+        key: "pstn_outbound",
+        name: "代打电话人设提示词",
+        role: "pstn_outbound",
+        description: "控制代打电话的通用第一人称语气与沟通习惯（与个人分身档案、本次目标及底层控制协议自动拼装）",
+        default_content: crate::domains::pstn::prompt::DEFAULT_PSTN_OUTBOUND_PROMPT,
+        allow_empty: false,
+    },
 ];
 
 async fn send_smtp_test_email(

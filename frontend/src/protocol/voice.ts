@@ -66,6 +66,17 @@ export type VoiceDataChannelEvent = VoiceDataChannelEnvelopeMeta &
     | { type: 'hard_cancel'; turn_id?: string; reason?: string }
     | { type: 'resume_playback'; turn_id?: string; reason?: string }
     | { type: 'error'; turn_id?: string; code?: string; message?: string }
+    | {
+        type: 'call_state';
+        call_id?: string;
+        state: string;
+        phone_number?: string;
+        contact_name?: string;
+        driver?: string;
+        reason?: string;
+        duration_ms?: number;
+      }
+    | { type: 'dtmf_sent'; call_id?: string; digit: string }
   );
 
 const dataChannelTextDecoder = new TextDecoder();
@@ -196,6 +207,32 @@ function decodeOneofPayload(
         code: asOptionalString(payload.code),
         message: asOptionalString(payload.message),
       };
+    case 'call_state': {
+      const state = asString(payload.state)?.trim();
+      if (!state) return null;
+      const durationMs = asOptionalInt(payload.duration_ms);
+      return {
+        ...meta,
+        type: 'call_state',
+        call_id: asOptionalString(payload.call_id),
+        state,
+        phone_number: asOptionalString(payload.phone_number),
+        contact_name: asOptionalString(payload.contact_name),
+        driver: asOptionalString(payload.driver),
+        reason: asOptionalString(payload.reason),
+        ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
+      };
+    }
+    case 'dtmf_sent': {
+      const digit = asString(payload.digit)?.trim();
+      if (!digit) return null;
+      return {
+        ...meta,
+        type: 'dtmf_sent',
+        call_id: asOptionalString(payload.call_id),
+        digit,
+      };
+    }
   }
 }
 
@@ -211,6 +248,8 @@ const PROTO3_ONEOF_KEYS: readonly VoiceDataChannelEvent['type'][] = [
   'resume_playback',
   'session_ready',
   'error',
+  'call_state',
+  'dtmf_sent',
 ];
 
 const FLAT_TYPE_ALIASES: Readonly<Record<string, VoiceDataChannelEvent['type']>> = {
@@ -229,6 +268,8 @@ const FLAT_TYPE_ALIASES: Readonly<Record<string, VoiceDataChannelEvent['type']>>
   resume_playback: 'resume_playback',
   session_ready: 'session_ready',
   error: 'error',
+  call_state: 'call_state',
+  dtmf_sent: 'dtmf_sent',
 };
 
 /**

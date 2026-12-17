@@ -15,10 +15,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::asr_pipeline::{AsrPipelineFactory, FinalUtterance};
 use crate::audio::{compute_rms, OUTPUT_SAMPLE_RATE_HZ};
+use crate::llm_client::GatewayLlmClient;
 use crate::playback::PlaybackBuffer;
 use crate::rtc::room_session::touch_activity;
 use crate::rtc::SignalingBus;
-use crate::rtc_control::MutableSessionState;
+use crate::rtc_control::{MutableSessionState, TurnTrigger};
 use crate::signaling::SignalingPayload;
 use crate::turn::{BargeInAction, BargeInController, TurnConfig};
 use crate::turn_detector::{DualTurnDetectorClient, TurnPrediction, MAX_TURN_AUDIO_SAMPLES_16K};
@@ -67,6 +68,7 @@ fn spawn_asr_worker_thread(
     room_name: String,
     asr_factory: AsrPipelineFactory,
     requested_mode: Option<crate::asr_pipeline::AsrMode>,
+    allow_short_backchannels: bool,
     neural_turn_configured: bool,
     mut cmd_rx: mpsc::Receiver<AsrWorkerCmd>,
     evt_tx: mpsc::Sender<AsrWorkerEvent>,
@@ -75,6 +77,7 @@ fn spawn_asr_worker_thread(
     let spawn_res = builder.spawn(move || {
         let mut pipeline = asr_factory.create_session(requested_mode);
         pipeline.set_silence_ceiling_ms(520);
+        pipeline.set_allow_short_backchannels(allow_short_backchannels);
         eprintln!(
             "[voice-media] room={} uplink ASR worker thread active (mode={}, vad={}, streaming_asr={}, sensevoice={}, neural_turn={})",
             room_name,
@@ -217,17 +220,22 @@ pub(crate) fn spawn_uplink_audio_pipeline(
     mut stream: NativeAudioStream,
     asr_factory: AsrPipelineFactory,
     turn_detector: DualTurnDetectorClient,
+    llm_client: GatewayLlmClient,
+    user_jwt: String,
     signaling: SignalingBus,
     playback: Arc<PlaybackBuffer>,
     session_state: Arc<Mutex<MutableSessionState>>,
     active_turn_cancel: Arc<Mutex<Option<(String, CancellationToken)>>>,
-    turn_tx: mpsc::Sender<(String, bool)>,
+    turn_tx: mpsc::Sender<TurnTrigger>,
     speech_end_notify: Arc<Notify>,
     last_activity: Arc<Mutex<Instant>>,
     cancel: CancellationToken,
 ) {
     tokio::spawn(async move {
-        let requested_mode = session_state.lock().ok().and_then(|st| st.asr_mode);
+        let (requested_mode, is_pstn_session) = session_state
+            .lock()
+            .map(|st| (st.asr_mode, st.is_pstn_call()))
+            .unwrap_or((None, false));
         let (cmd_tx, cmd_rx) = mpsc::channel::<AsrWorkerCmd>(256);
         let (evt_tx, mut evt_rx) = mpsc::channel::<AsrWorkerEvent>(256);
 
@@ -235,6 +243,7 @@ pub(crate) fn spawn_uplink_audio_pipeline(
             room_name.clone(),
             asr_factory,
             requested_mode,
+            is_pstn_session,
             turn_detector.is_neural_configured(),
             cmd_rx,
             evt_tx,
@@ -297,6 +306,11 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                 emit_final_utterance(
                                     &room_name,
                                     &signaling,
+                                    &playback,
+                                    &session_state,
+                                    &active_turn_cancel,
+                                    &llm_client,
+                                    &user_jwt,
                                     &turn_tx,
                                     &mut active_asr_turn_seq,
                                     utt,
@@ -314,8 +328,20 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                             final_utterance,
                             client_asr,
                         } => {
+                            let audio_gated = session_state
+                                .lock()
+                                .map(|s| s.is_pstn_audio_gated())
+                                .unwrap_or(false);
+                            if audio_gated {
+                                continue;
+                            }
                             if speaking || final_utterance.is_some() {
                                 touch_activity(&last_activity);
+                                if speaking {
+                                    if let Ok(mut st) = session_state.lock() {
+                                        st.remote_speech_started = true;
+                                    }
+                                }
                             }
 
                             let state_changed = turn_active != prev_turn_active;
@@ -344,6 +370,10 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                         .ok()
                                         .and_then(|g| g.as_ref().map(|(id, _)| id.clone()))
                                         .unwrap_or_default();
+                                    eprintln!(
+                                        "[voice-media][barge-in] room={} turn={} action=soft_pause rms={:.3} asr_token={}",
+                                        room_name, tid, rms, asr_token_confirmed
+                                    );
                                     signaling
                                         .publish(SignalingPayload::SoftPause {
                                             turn_id: tid,
@@ -364,6 +394,10 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                             String::new()
                                         }
                                     };
+                                    eprintln!(
+                                        "[voice-media][barge-in] room={} turn={} action=hard_cancel rms={:.3} asr_token={}",
+                                        room_name, tid, rms, asr_token_confirmed
+                                    );
                                     signaling
                                         .publish(SignalingPayload::HardCancel {
                                             turn_id: tid,
@@ -378,6 +412,10 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                         .ok()
                                         .and_then(|g| g.as_ref().map(|(id, _)| id.clone()))
                                         .unwrap_or_default();
+                                    eprintln!(
+                                        "[voice-media][barge-in] room={} turn={} action=resume_playback rms={:.3}",
+                                        room_name, tid, rms
+                                    );
                                     signaling
                                         .publish(SignalingPayload::ResumePlayback { turn_id: tid })
                                         .await;
@@ -390,6 +428,11 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                     emit_final_utterance(
                                         &room_name,
                                         &signaling,
+                                        &playback,
+                                        &session_state,
+                                        &active_turn_cancel,
+                                        &llm_client,
+                                        &user_jwt,
                                         &turn_tx,
                                         &mut active_asr_turn_seq,
                                         utt,
@@ -436,10 +479,13 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                             .await;
                     }
 
-                    let client_asr = session_state
+                    let (client_asr, audio_gated) = session_state
                         .lock()
-                        .map(|s| s.client_asr_active)
-                        .unwrap_or(false);
+                        .map(|s| (s.client_asr_active, s.is_pstn_audio_gated()))
+                        .unwrap_or((false, false));
+                    if audio_gated {
+                        continue;
+                    }
                     let _ = cmd_tx.try_send(AsrWorkerCmd::Frame {
                         pcm: pcm.to_vec(),
                         frame_ms,
@@ -451,18 +497,33 @@ pub(crate) fn spawn_uplink_audio_pipeline(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn emit_final_utterance(
     room_name: &str,
     signaling: &SignalingBus,
-    turn_tx: &mpsc::Sender<(String, bool)>,
+    playback: &Arc<PlaybackBuffer>,
+    session_state: &Arc<Mutex<MutableSessionState>>,
+    active_turn_cancel: &Arc<Mutex<Option<(String, CancellationToken)>>>,
+    llm_client: &GatewayLlmClient,
+    user_jwt: &str,
+    turn_tx: &mpsc::Sender<TurnTrigger>,
     active_asr_turn_seq: &mut u64,
     utt: FinalUtterance,
 ) {
+    let (takeover, thread_id) = {
+        let mut st = session_state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.is_pstn_audio_gated() {
+            return;
+        }
+        st.asr_utterance_count = st.asr_utterance_count.saturating_add(1);
+        (st.human_takeover, st.thread_id.clone())
+    };
+    let _ = (playback, active_turn_cancel);
     let tid = format!("asr-{}", *active_asr_turn_seq);
     *active_asr_turn_seq += 1;
     eprintln!(
-        "[voice-media] room={} ASR final [engine={} lang={} emotion={}]: {:?}",
-        room_name, utt.engine, utt.lang, utt.emotion, utt.text
+        "[voice-media] room={} ASR final [engine={} lang={} emotion={} takeover={}]: {:?}",
+        room_name, utt.engine, utt.lang, utt.emotion, takeover, utt.text
     );
     signaling
         .publish(SignalingPayload::TranscriptFinal {
@@ -470,5 +531,21 @@ async fn emit_final_utterance(
             text: utt.text.clone(),
         })
         .await;
-    let _ = turn_tx.send((utt.text, false)).await;
+    if takeover {
+        let client = llm_client.clone();
+        let jwt = user_jwt.to_string();
+        let text = utt.text;
+        tokio::spawn(async move {
+            client
+                .commit_voice_turn(&thread_id, &jwt, Some(&text), "", None, 0)
+                .await;
+        });
+    } else {
+        let _ = turn_tx
+            .send(TurnTrigger::UserUtterance {
+                text: utt.text,
+                from_client_text_turn: false,
+            })
+            .await;
+    }
 }

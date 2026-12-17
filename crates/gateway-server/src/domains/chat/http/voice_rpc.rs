@@ -203,6 +203,35 @@ impl GatewayApp {
                 .await;
             }
         }
+        if let Some(ref pg) = self.pg {
+            if let Ok(Some(active_call_id)) =
+                crate::domains::pstn::recording_store::find_active_call_id_by_thread(pg, &conv.id)
+                    .await
+            {
+                if let Some(u_text) = user_text_opt {
+                    let _ = crate::domains::pstn::store::append_call_event(
+                        pg,
+                        &active_call_id,
+                        "remote_asr",
+                        "remote",
+                        u_text,
+                        "{}",
+                    )
+                    .await;
+                }
+                if !assistant_text.is_empty() {
+                    let _ = crate::domains::pstn::store::append_call_event(
+                        pg,
+                        &active_call_id,
+                        "ai_utterance",
+                        "ai",
+                        assistant_text,
+                        "{}",
+                    )
+                    .await;
+                }
+            }
+        }
         let model_id_opt = json
             .get_str("model_id")
             .filter(|s| !s.trim().is_empty());

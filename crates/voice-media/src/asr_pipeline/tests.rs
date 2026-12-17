@@ -203,6 +203,9 @@ fn utterance_filter_rejects_punctuation_single_char_noise_and_non_speech_events(
     assert!(UtteranceFilter::is_valid("你好", ""));
     assert!(UtteranceFilter::is_valid("今天天气怎么样？", "Speech"));
     assert!(UtteranceFilter::is_valid("hi", "Speech"));
+    // PSTN mode preserves natural single-character backchannels while still rejecting non-speech events.
+    assert!(UtteranceFilter::is_valid_with_mode("嗯。", "Speech", true));
+    assert!(!UtteranceFilter::is_valid_with_mode("咳", "Cough", true));
 }
 
 #[test]

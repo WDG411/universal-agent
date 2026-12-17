@@ -18,7 +18,7 @@ use crate::rtc::registry::{JoinSessionRequest, VoiceEngine};
 use crate::rtc::turn_executor::{spawn_turn_executor, TurnExecutorDeps};
 use crate::rtc::uplink::spawn_uplink_audio_pipeline;
 use crate::rtc::SignalingBus;
-use crate::rtc_control::{handle_client_control_frame, MutableSessionState};
+use crate::rtc_control::{handle_client_control_frame, MutableSessionState, TurnTrigger};
 
 const ROOM_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
@@ -81,6 +81,7 @@ pub(crate) async fn run_room_session(
         req.user_jwt.clone(),
         req.voice_id.clone(),
         serde_json::Map::new(),
+        req.system_prompt_override.clone(),
     );
 
     let playback = Arc::new(PlaybackBuffer::new());
@@ -92,19 +93,44 @@ pub(crate) async fn run_room_session(
     } else {
         Some(AsrMode::parse(&req.asr_mode))
     };
-    let session_state = Arc::new(Mutex::new(MutableSessionState::new(
+    let mut init_state = MutableSessionState::new(
         req.conversation_id.clone(),
         &req.voice_id,
         req.speed,
         initial_asr_mode,
-    )));
+    );
+    if let Some(ref mode) = req.call_mode {
+        if !mode.trim().is_empty() {
+            init_state.call_mode = mode.trim().to_string();
+        }
+    }
+    init_state.system_prompt_override = req
+        .system_prompt_override
+        .clone()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    init_state.opening_line = req
+        .opening_line
+        .clone()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    init_state.call_id = req.call_id.clone().unwrap_or_default();
+    init_state.phone_number = req.phone_number.clone().unwrap_or_default();
+    init_state.contact_name = req.contact_name.clone().unwrap_or_default();
+    let target_audio_identity = req
+        .target_audio_identity
+        .clone()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let session_state = Arc::new(Mutex::new(init_state));
     let active_turn_cancel: Arc<Mutex<Option<(String, CancellationToken)>>> =
         Arc::new(Mutex::new(None));
     let speech_end_notify = Arc::new(Notify::new());
     let last_activity = Arc::new(Mutex::new(Instant::now()));
 
-    // Channel for triggering assistant turns (from either Sherpa ASR or client text_turn).
-    let (turn_tx, turn_rx) = mpsc::channel::<(String, bool)>(16);
+    // Channel for triggering assistant turns (from Sherpa ASR, client text_turn, or PSTN opening).
+    let (turn_tx, turn_rx) = mpsc::channel::<TurnTrigger>(16);
 
     let turn_task = spawn_turn_executor(TurnExecutorDeps {
         engine: engine.clone(),
@@ -119,6 +145,11 @@ pub(crate) async fn run_room_session(
     });
 
     let mut saw_remote_participant = !room.remote_participants().is_empty();
+    let mut saw_target_participant = target_audio_identity.as_ref().is_some_and(|tid| {
+        room.remote_participants()
+            .values()
+            .any(|p| p.identity().as_str() == tid.as_str())
+    });
     let mut active_uplink_cancel: Option<CancellationToken> = None;
 
     // Main LiveKit event loop
@@ -156,6 +187,12 @@ pub(crate) async fn run_room_session(
         match ev {
             RoomEvent::ParticipantConnected(p) => {
                 saw_remote_participant = true;
+                if target_audio_identity
+                    .as_ref()
+                    .is_some_and(|tid| p.identity().as_str() == tid.as_str())
+                {
+                    saw_target_participant = true;
+                }
                 touch_activity(&last_activity);
                 eprintln!(
                     "[voice-media] room={} participant connected: {}",
@@ -165,6 +202,12 @@ pub(crate) async fn run_room_session(
             }
             RoomEvent::ParticipantActive(p) => {
                 saw_remote_participant = true;
+                if target_audio_identity
+                    .as_ref()
+                    .is_some_and(|tid| p.identity().as_str() == tid.as_str())
+                {
+                    saw_target_participant = true;
+                }
                 touch_activity(&last_activity);
                 eprintln!(
                     "[voice-media] room={} participant active: {}",
@@ -178,6 +221,20 @@ pub(crate) async fn run_room_session(
                     room_name,
                     p.identity()
                 );
+                if let Some(ref tid) = target_audio_identity {
+                    if saw_target_participant && p.identity().as_str() == tid.as_str() {
+                        if let Ok(mut st) = session_state.lock() {
+                            st.pstn_gate.mark_ended();
+                        }
+                        playback.clear_and_resume();
+                        if let Ok(mut g) = active_turn_cancel.lock() {
+                            if let Some((_, tok)) = g.take() {
+                                tok.cancel();
+                            }
+                        }
+                        break;
+                    }
+                }
                 if saw_remote_participant && room.remote_participants().is_empty() {
                     break;
                 }
@@ -192,6 +249,17 @@ pub(crate) async fn run_room_session(
                 ..
             } => {
                 touch_activity(&last_activity);
+                if let Some(ref tid) = target_audio_identity {
+                    if participant.identity().as_str() != tid.as_str() {
+                        eprintln!(
+                            "[voice-media] room={} ignoring non-target audio track from {} (target={})",
+                            room_name,
+                            participant.identity(),
+                            tid
+                        );
+                        continue;
+                    }
+                }
                 eprintln!(
                     "[voice-media] room={} subscribed audio track from {}",
                     room_name,
@@ -212,6 +280,8 @@ pub(crate) async fn run_room_session(
                     audio_stream,
                     engine.cfg.asr_factory.clone(),
                     engine.turn_detector.clone(),
+                    engine.llm_client.clone(),
+                    req.user_jwt.clone(),
                     signaling.clone(),
                     playback.clone(),
                     session_state.clone(),
@@ -234,6 +304,7 @@ pub(crate) async fn run_room_session(
                         &active_turn_cancel,
                         &turn_tx,
                         &speech_end_notify,
+                        &session_cancel,
                     )
                     .await;
                 }

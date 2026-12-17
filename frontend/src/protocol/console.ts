@@ -91,7 +91,13 @@ export interface ToggleManagedApiRequest {
   enabled: boolean;
 }
 
-export type SystemPromptRole = 'router' | 'chitchat' | 'normal' | 'reviewer' | 'document_repair';
+export type SystemPromptRole =
+  | 'router'
+  | 'chitchat'
+  | 'normal'
+  | 'reviewer'
+  | 'document_repair'
+  | 'pstn_outbound';
 
 export interface SystemPromptItem {
   key: string;

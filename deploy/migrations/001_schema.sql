@@ -178,6 +178,79 @@ CREATE TRIGGER trg_voice_profiles_touch_updated_at
 BEFORE UPDATE ON identity.voice_profiles
 FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();
 
+CREATE TABLE IF NOT EXISTS identity.user_pstn_personas (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id bigint NOT NULL,                               -- 逻辑外键 -> identity.users.id
+    name varchar(64) NOT NULL DEFAULT '默认分身'
+        CONSTRAINT ck_user_pstn_personas_name_nonblank CHECK (length(btrim(name)) > 0),
+    self_name varchar(64) NOT NULL DEFAULT '',             -- 对外自称（如：王先生 / 小王）
+    speaking_style varchar(120) NOT NULL DEFAULT '',       -- 说话风格（如：随和简洁、少用客套话）
+    background text NOT NULL DEFAULT '',                   -- 个人背景与常用事实（自由文本）
+    default_voice_id varchar(120) NOT NULL DEFAULT '',     -- 可选：该分身默认音色 ID
+    default_speed numeric(4,2) NOT NULL DEFAULT 1.00
+        CONSTRAINT ck_user_pstn_personas_speed CHECK (default_speed >= 0.50 AND default_speed <= 2.00),
+    is_default boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_user_pstn_personas_user
+    ON identity.user_pstn_personas (user_id, is_default DESC, updated_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_user_pstn_personas_default
+    ON identity.user_pstn_personas (user_id)
+    WHERE is_default = true;
+
+DROP TRIGGER IF EXISTS trg_user_pstn_personas_touch_updated_at ON identity.user_pstn_personas;
+CREATE TRIGGER trg_user_pstn_personas_touch_updated_at
+BEFORE UPDATE ON identity.user_pstn_personas
+FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();
+
+CREATE TABLE IF NOT EXISTS identity.pstn_contacts (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id bigint NOT NULL,                               -- 逻辑外键 -> identity.users.id
+    display_name varchar(80) NOT NULL
+        CONSTRAINT ck_pstn_contacts_name_nonblank CHECK (length(btrim(display_name)) > 0),
+    phone_number varchar(32) NOT NULL
+        CONSTRAINT ck_pstn_contacts_phone_nonblank CHECK (length(btrim(phone_number)) > 0),
+    relationship varchar(40) NOT NULL DEFAULT '',          -- 关系标签（自由填写）
+    preferred_persona_id uuid,                             -- 逻辑外键 -> identity.user_pstn_personas.id
+    notes text NOT NULL DEFAULT '',                        -- 针对此人的专属备注
+    call_count integer NOT NULL DEFAULT 0 CHECK (call_count >= 0),
+    last_called_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_pstn_contacts_user_phone
+    ON identity.pstn_contacts (user_id, phone_number);
+CREATE INDEX IF NOT EXISTS ix_pstn_contacts_user_recent
+    ON identity.pstn_contacts (user_id, last_called_at DESC NULLS LAST, updated_at DESC);
+
+DROP TRIGGER IF EXISTS trg_pstn_contacts_touch_updated_at ON identity.pstn_contacts;
+CREATE TRIGGER trg_pstn_contacts_touch_updated_at
+BEFORE UPDATE ON identity.pstn_contacts
+FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();
+
+CREATE TABLE IF NOT EXISTS identity.pstn_call_templates (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id bigint NOT NULL,                               -- 逻辑外键 -> identity.users.id
+    title varchar(80) NOT NULL
+        CONSTRAINT ck_pstn_call_templates_title_nonblank CHECK (length(btrim(title)) > 0),
+    objective_template text NOT NULL
+        CONSTRAINT ck_pstn_call_templates_obj_nonblank CHECK (length(btrim(objective_template)) > 0),
+    opening_line_template text NOT NULL DEFAULT '',
+    extra_context text NOT NULL DEFAULT '',
+    persona_id uuid,                                       -- 逻辑外键 -> identity.user_pstn_personas.id
+    sort_order integer NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_pstn_call_templates_user
+    ON identity.pstn_call_templates (user_id, sort_order ASC, updated_at DESC);
+
+DROP TRIGGER IF EXISTS trg_pstn_call_templates_touch_updated_at ON identity.pstn_call_templates;
+CREATE TRIGGER trg_pstn_call_templates_touch_updated_at
+BEFORE UPDATE ON identity.pstn_call_templates
+FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();
+
 -- =============================================================================
 -- 2. conversation Schema（明文消息 + 工具调用 + HITL，无 LangGraph Checkpoint 表）
 -- =============================================================================
@@ -305,6 +378,82 @@ DROP TRIGGER IF EXISTS trg_hitl_requests_touch_updated_at ON conversation.hitl_r
 CREATE TRIGGER trg_hitl_requests_touch_updated_at
 BEFORE UPDATE ON conversation.hitl_requests
 FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();
+
+CREATE TABLE IF NOT EXISTS conversation.pstn_calls (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    proposal_id varchar(80) NOT NULL UNIQUE,               -- 外呼确认单 ID（重启不丢）
+    call_id varchar(80) UNIQUE,                            -- 发起拨号后分配的外部 call_id
+    user_id bigint NOT NULL,                               -- 逻辑外键 -> identity.users.id
+    thread_id uuid,                                        -- 逻辑外键 -> conversation.threads.id
+    persona_id uuid,                                       -- 逻辑外键 -> identity.user_pstn_personas.id
+    contact_id uuid,                                       -- 逻辑外键 -> identity.pstn_contacts.id
+    room_name varchar(120) NOT NULL DEFAULT '',
+    driver_kind varchar(32) NOT NULL DEFAULT '',
+    phone_number varchar(32) NOT NULL,
+    contact_name varchar(80) NOT NULL DEFAULT '',
+    objective text NOT NULL,
+    extra_context text NOT NULL DEFAULT '',
+    opening_line text NOT NULL DEFAULT '',
+    opening_line_source varchar(16) NOT NULL DEFAULT 'template'
+        CONSTRAINT ck_pstn_calls_opening_source CHECK (opening_line_source IN ('user', 'llm', 'template')),
+    voice_id varchar(120) NOT NULL DEFAULT '',
+    speech_speed numeric(4,2) NOT NULL DEFAULT 1.00
+        CONSTRAINT ck_pstn_calls_speed CHECK (speech_speed >= 0.50 AND speech_speed <= 2.00),
+    status varchar(24) NOT NULL DEFAULT 'prepared'
+        CONSTRAINT ck_pstn_calls_status CHECK (
+            status IN ('prepared', 'expired', 'cancelled', 'dialing', 'ringing', 'active', 'human_takeover', 'ended', 'failed')
+        ),
+    end_reason varchar(64) NOT NULL DEFAULT '',
+    system_prompt_snapshot text NOT NULL DEFAULT '',
+    summary text NOT NULL DEFAULT '',
+    dtmf_history varchar(64) NOT NULL DEFAULT '',
+    human_takeover_used boolean NOT NULL DEFAULT false,
+    turn_count integer NOT NULL DEFAULT 0 CHECK (turn_count >= 0),
+    duration_ms bigint NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
+    recording_status varchar(16) NOT NULL DEFAULT 'none',
+    recording_object_key varchar(256) NOT NULL DEFAULT '',
+    recording_mime varchar(64) NOT NULL DEFAULT '',
+    recording_duration_ms bigint NOT NULL DEFAULT 0 CHECK (recording_duration_ms >= 0),
+    recording_size_bytes bigint NOT NULL DEFAULT 0 CHECK (recording_size_bytes >= 0),
+    expires_at timestamptz,
+    started_at timestamptz,
+    answered_at timestamptz,
+    ended_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS ix_pstn_calls_user_created
+    ON conversation.pstn_calls (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_pstn_calls_user_status
+    ON conversation.pstn_calls (user_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS ix_pstn_calls_thread
+    ON conversation.pstn_calls (thread_id)
+    WHERE thread_id IS NOT NULL;
+
+DROP TRIGGER IF EXISTS trg_pstn_calls_touch_updated_at ON conversation.pstn_calls;
+CREATE TRIGGER trg_pstn_calls_touch_updated_at
+BEFORE UPDATE ON conversation.pstn_calls
+FOR EACH ROW EXECUTE FUNCTION system.touch_updated_at();
+
+CREATE TABLE IF NOT EXISTS conversation.pstn_call_events (
+    id bigserial PRIMARY KEY,
+    call_record_id uuid NOT NULL,                          -- 逻辑外键 -> conversation.pstn_calls.id
+    seq integer NOT NULL CHECK (seq >= 1),
+    event_type varchar(24) NOT NULL
+        CONSTRAINT ck_pstn_call_events_type CHECK (
+            event_type IN ('remote_asr', 'ai_utterance', 'whisper_hint', 'dtmf', 'takeover', 'state_change')
+        ),
+    speaker varchar(16) NOT NULL DEFAULT 'system'
+        CONSTRAINT ck_pstn_call_events_speaker CHECK (speaker IN ('remote', 'ai', 'owner', 'system')),
+    content text NOT NULL DEFAULT '',
+    metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+    offset_ms integer NOT NULL DEFAULT 0 CHECK (offset_ms >= 0),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_pstn_call_events_call_seq
+    ON conversation.pstn_call_events (call_record_id, seq);
+CREATE INDEX IF NOT EXISTS ix_pstn_call_events_call_type
+    ON conversation.pstn_call_events (call_record_id, event_type, seq);
 
 -- =============================================================================
 -- 3. model_catalog Schema

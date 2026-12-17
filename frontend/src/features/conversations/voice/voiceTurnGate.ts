@@ -13,6 +13,8 @@ const NEVER_BLOCKED_EVENTS: ReadonlySet<VoiceDataChannelEvent['type']> = new Set
   'session_ready',
   'turn_start',
   'error',
+  'call_state',
+  'dtmf_sent',
 ]);
 
 export interface TurnDoneResult {

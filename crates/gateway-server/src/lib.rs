@@ -139,11 +139,27 @@ pub async fn build_production_app(config: GatewayConfig) -> Result<Arc<GatewayAp
         config.milvus_endpoint.clone(),
         config.milvus_token.clone(),
     );
-    milvus_v2
-        .health_check()
-        .await
-        .map_err(|err| format!("Milvus health_check failed ({}): {}", milvus_endpoint, err))?;
-    eprintln!("gateway-server connected to Milvus ({})", milvus_endpoint);
+    let knowledge_entry_enabled = match modules::console_pg::get_setting(&pg_client, "managed_apis").await {
+        Ok(Some(rec)) => match crate::json::parse_json(&rec.value_json) {
+            Ok(crate::json::JsonValue::Object(obj)) => obj
+                .get("knowledge_entry")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+            _ => true,
+        },
+        _ => true,
+    };
+    if knowledge_entry_enabled {
+        milvus_v2
+            .health_check()
+            .await
+            .map_err(|err| format!("Milvus health_check failed ({}): {}", milvus_endpoint, err))?;
+        eprintln!("gateway-server connected to Milvus ({})", milvus_endpoint);
+    } else {
+        eprintln!(
+            "gateway-server skipping Milvus startup health_check (knowledge_entry disabled)"
+        );
+    }
 
     let rabbitmq_url = config
         .rabbitmq_url

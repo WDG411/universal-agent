@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - feat/pstn-call
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -20,6 +21,12 @@ on:
       - 'frontend/**'
       - '.github/workflows/server-release.yml'
   workflow_dispatch:
+    inputs:
+      gitee_branch:
+        description: 'Gitee branch to pull and build (defaults to current GitHub ref)'
+        required: false
+        default: ''
+        type: string
 
 concurrency:
   group: server-release-${{ github.ref }}
@@ -29,8 +36,50 @@ permissions:
   contents: write
 
 jobs:
+  sync-from-gitee:
+    name: Sync branch from Gitee
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      commit_sha: ${{ steps.sync.outputs.commit_sha }}
+      branch: ${{ steps.sync.outputs.branch }}
+    steps:
+      - name: Checkout GitHub ref
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch and mirror Gitee branch
+        id: sync
+        env:
+          INPUT_BRANCH: ${{ inputs.gitee_branch }}
+        run: |
+          TARGET_BRANCH="${INPUT_BRANCH:-${GITHUB_REF_NAME}}"
+          echo "Fetching Gitee branch: ${TARGET_BRANCH}"
+          FETCH_OK=0
+          for attempt in 1 2 3; do
+            if git -c http.version=HTTP/1.1 fetch https://gitee.com/WDG411/agent-react.git "${TARGET_BRANCH}"; then
+              FETCH_OK=1
+              break
+            fi
+            echo "Retry ${attempt}/3 fetching Gitee ${TARGET_BRANCH}..."
+            sleep 3
+          done
+          [ "${FETCH_OK}" = "1" ]
+          TARGET_SHA="$(git rev-parse FETCH_HEAD)"
+          if ! git push origin "${TARGET_SHA}:refs/heads/${TARGET_BRANCH}" --force; then
+            echo "::warning::Mirror push to GitHub ref ${TARGET_BRANCH} skipped (e.g. workflow file modified); downstream jobs will checkout ${TARGET_SHA} directly from Gitee."
+          fi
+          echo "commit_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
+          echo "branch=${TARGET_BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "Resolved Gitee ${TARGET_BRANCH} -> ${TARGET_SHA}"
+
   build-rust:
     name: Test & Build Rust Services (linux-x86_64)
+    needs: [sync-from-gitee]
+    if: always() && (needs.sync-from-gitee.result == 'success' || needs.sync-from-gitee.result == 'skipped')
     # Pin to ubuntu-24.04 (glibc 2.39) for forward compatibility with Debian 13 (glibc 2.41)
     runs-on: ubuntu-24.04
     env:
@@ -40,6 +89,34 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Overlay exact Gitee commit on workflow_dispatch
+        if: github.event_name == 'workflow_dispatch' && needs.sync-from-gitee.outputs.commit_sha != ''
+        env:
+          TARGET_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha }}
+          TARGET_BRANCH: ${{ needs.sync-from-gitee.outputs.branch }}
+        run: |
+          if [ "$(git rev-parse HEAD)" = "${TARGET_SHA}" ]; then
+            echo "Already at exact target SHA ${TARGET_SHA}"
+            exit 0
+          fi
+          if git fetch --depth=1 origin "${TARGET_SHA}" 2>/dev/null || git fetch --depth=1 origin "${TARGET_BRANCH}" 2>/dev/null; then
+            if [ "$(git rev-parse FETCH_HEAD)" = "${TARGET_SHA}" ]; then
+              git checkout --detach FETCH_HEAD
+              echo "Checked out mirrored GitHub HEAD: $(git rev-parse HEAD)"
+              exit 0
+            fi
+          fi
+          for attempt in 1 2 3; do
+            if git -c http.version=HTTP/1.1 fetch --depth=1 https://gitee.com/WDG411/agent-react.git "${TARGET_BRANCH}"; then
+              git checkout --detach FETCH_HEAD
+              echo "Checked out Gitee HEAD: $(git rev-parse HEAD) (expected ${TARGET_SHA})"
+              exit 0
+            fi
+            echo "Retry ${attempt}/3 fetching Gitee ${TARGET_BRANCH}..."
+            sleep 3
+          done
+          exit 1
 
       - name: Install native build dependencies for LiveKit WebRTC (Clang 21+)
         run: |
@@ -51,7 +128,9 @@ jobs:
             libssl-dev \
             pkg-config \
             libglib2.0-dev \
-            libasound2-dev
+            libasound2-dev \
+            libsbc-dev \
+            libspandsp-dev
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-archive-keyring.gpg
           echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main" | sudo tee /etc/apt/sources.list.d/llvm-21.list
           sudo apt-get update
@@ -71,18 +150,24 @@ jobs:
         run: cargo test --workspace --no-fail-fast
 
       - name: Build release binaries
-        run: cargo build --release --bin gateway-server --bin voice-media
+        run: cargo build --release --bin gateway-server --bin voice-media --bin pstn-bridge
 
-      - name: Smoke-check voice-media binary
-        run: ./target/release/voice-media --check
+      - name: Smoke-check voice-media & pstn-bridge binaries
+        run: |
+          ldd ./target/release/pstn-bridge
+          ./target/release/voice-media --check
+          ./target/release/pstn-bridge --check
 
       - name: Package Rust release tarball
+        env:
+          TARGET_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
         run: |
           mkdir -p dist/bin
           cp target/release/gateway-server dist/bin/
           cp target/release/voice-media dist/bin/
-          strip dist/bin/gateway-server dist/bin/voice-media
-          printf '%s\n' "${GITHUB_SHA}" > dist/GIT_SHA
+          cp target/release/pstn-bridge dist/bin/
+          strip dist/bin/gateway-server dist/bin/voice-media dist/bin/pstn-bridge
+          printf '%s\n' "${TARGET_SHA}" > dist/GIT_SHA
           tar -C dist -czf agent-react-rust-linux-x86_64.tar.gz bin GIT_SHA
           sha256sum agent-react-rust-linux-x86_64.tar.gz > agent-react-rust-linux-x86_64.tar.gz.sha256
 
@@ -97,6 +182,8 @@ jobs:
 
   build-frontend:
     name: Build Web Frontend (React 19)
+    needs: [sync-from-gitee]
+    if: always() && (needs.sync-from-gitee.result == 'success' || needs.sync-from-gitee.result == 'skipped')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -104,6 +191,34 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Overlay exact Gitee commit on workflow_dispatch
+        if: github.event_name == 'workflow_dispatch' && needs.sync-from-gitee.outputs.commit_sha != ''
+        working-directory: .
+        env:
+          TARGET_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha }}
+          TARGET_BRANCH: ${{ needs.sync-from-gitee.outputs.branch }}
+        run: |
+          if [ "$(git rev-parse HEAD)" = "${TARGET_SHA}" ]; then
+            echo "Already at exact target SHA ${TARGET_SHA}"
+            exit 0
+          fi
+          if git fetch --depth=1 origin "${TARGET_SHA}" 2>/dev/null || git fetch --depth=1 origin "${TARGET_BRANCH}" 2>/dev/null; then
+            if [ "$(git rev-parse FETCH_HEAD)" = "${TARGET_SHA}" ]; then
+              git checkout --detach FETCH_HEAD
+              echo "Checked out mirrored GitHub HEAD: $(git rev-parse HEAD)"
+              exit 0
+            fi
+          fi
+          for attempt in 1 2 3; do
+            if git -c http.version=HTTP/1.1 fetch --depth=1 https://gitee.com/WDG411/agent-react.git "${TARGET_BRANCH}"; then
+              git checkout --detach FETCH_HEAD
+              exit 0
+            fi
+            echo "Retry ${attempt}/3 fetching Gitee ${TARGET_BRANCH}..."
+            sleep 3
+          done
+          exit 1
 
       - name: Set up Node 22
         uses: actions/setup-node@v4
@@ -122,7 +237,7 @@ jobs:
 
       - name: Build production bundle
         env:
-          APP_GIT_SHA: ${{ github.sha }}
+          APP_GIT_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
         run: APP_DEPLOYED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" npm run build
 
       - name: Package Web dist tarball
@@ -142,8 +257,8 @@ jobs:
 
   publish-release:
     name: Publish Cloud Release Assets
-    if: github.event_name != 'pull_request'
-    needs: [build-rust, build-frontend]
+    if: always() && github.event_name != 'pull_request' && (needs.sync-from-gitee.result == 'success' || needs.sync-from-gitee.result == 'skipped') && needs.build-rust.result == 'success' && needs.build-frontend.result == 'success'
+    needs: [sync-from-gitee, build-rust, build-frontend]
     runs-on: ubuntu-latest
     steps:
       - name: Download Rust artifact
@@ -164,28 +279,38 @@ jobs:
           cat agent-react-rust-linux-x86_64.tar.gz.sha256 agent-react-web-dist.tar.gz.sha256 > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Publish server-latest GitHub Release
+      - name: Publish GitHub Release (main -> server-latest, feature -> server-pstn-dev)
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET_BRANCH: ${{ needs.sync-from-gitee.outputs.branch || github.ref_name }}
+          TARGET_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
         run: |
-          TAG="server-latest"
           REPO="${GITHUB_REPOSITORY}"
-          TITLE="Server & Web Build (${GITHUB_SHA::7})"
-          NOTES="Cloud-built release from commit \`${GITHUB_SHA}\` (run #${GITHUB_RUN_NUMBER})."
+          SHORT_SHA="${TARGET_SHA::7}"
+          if [ "${TARGET_BRANCH}" = "main" ]; then
+            TAG="server-latest"
+            TITLE="Server & Web Build (${SHORT_SHA})"
+            PRERELEASE_FLAG=""
+          else
+            TAG="server-pstn-dev"
+            TITLE="PSTN Dev Server & Web Build [${TARGET_BRANCH}] (${SHORT_SHA})"
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          NOTES="Cloud-built release from branch \`${TARGET_BRANCH}\` commit \`${TARGET_SHA}\` (run #${GITHUB_RUN_NUMBER})."
           if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
             gh api -X PATCH "repos/${REPO}/git/refs/tags/${TAG}" -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
-            gh release edit "${TAG}" --repo "${REPO}" --title "${TITLE}" --notes "${NOTES}" --target "${GITHUB_SHA}"
+            gh release edit "${TAG}" --repo "${REPO}" ${PRERELEASE_FLAG} --title "${TITLE}" --notes "${NOTES}" --target "${GITHUB_REF_NAME}"
             gh release upload "${TAG}" --repo "${REPO}" \
               release-assets/agent-react-rust-linux-x86_64.tar.gz \
               release-assets/agent-react-web-dist.tar.gz \
               release-assets/SHA256SUMS \
               --clobber
           else
-            gh release create "${TAG}" --repo "${REPO}" \
+            gh release create "${TAG}" --repo "${REPO}" ${PRERELEASE_FLAG} \
               release-assets/agent-react-rust-linux-x86_64.tar.gz \
               release-assets/agent-react-web-dist.tar.gz \
               release-assets/SHA256SUMS \
               --title "${TITLE}" \
               --notes "${NOTES}" \
-              --target "${GITHUB_SHA}"
+              --target "${GITHUB_REF_NAME}"
           fi

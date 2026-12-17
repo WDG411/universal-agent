@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -30,6 +30,20 @@ pub struct JoinSessionRequest {
     pub speed: f32,
     #[serde(default)]
     pub asr_mode: String,
+    #[serde(default)]
+    pub call_mode: Option<String>,
+    #[serde(default)]
+    pub target_audio_identity: Option<String>,
+    #[serde(default)]
+    pub system_prompt_override: Option<String>,
+    #[serde(default)]
+    pub opening_line: Option<String>,
+    #[serde(default)]
+    pub call_id: Option<String>,
+    #[serde(default)]
+    pub phone_number: Option<String>,
+    #[serde(default)]
+    pub contact_name: Option<String>,
 }
 
 fn default_speed() -> f32 {
@@ -91,7 +105,6 @@ pub struct VoiceEngine {
     pub(crate) greeting_cache: GreetingCache,
     sessions: Arc<Mutex<SessionMap>>,
     next_generation: Arc<AtomicU64>,
-    last_tts_warmup: Arc<Mutex<Option<Instant>>>,
     active_warmup_cancel: Arc<Mutex<Option<CancellationToken>>>,
 }
 
@@ -125,7 +138,6 @@ impl VoiceEngine {
             greeting_cache,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             next_generation: Arc::new(AtomicU64::new(1)),
-            last_tts_warmup: Arc::new(Mutex::new(None)),
             active_warmup_cancel: Arc::new(Mutex::new(None)),
         }
     }
@@ -140,59 +152,32 @@ impl VoiceEngine {
         }
     }
 
-    /// Concurrently warms up the persistent upstream LLM HTTP/2 connection + prompt cache
-    /// and wakes the local TTS GPU (debounced by 15s, `max_chunks=1`, `skip_if_busy=true`).
+    /// Warms up the persistent upstream LLM HTTP/2 connection + prompt cache
+    /// (QwenTTS runs via streaming API/service with no local CosyVoice GPU prewarm required).
     pub(crate) fn spawn_session_warmup(
         &self,
         reason: &'static str,
         thread_id: String,
         user_jwt: String,
-        voice_id: String,
+        _voice_id: String,
         models: serde_json::Map<String, serde_json::Value>,
+        system_prompt_override: Option<String>,
     ) {
-        let should_warm_tts = {
-            let mut guard = self.last_tts_warmup.lock().unwrap_or_else(|e| e.into_inner());
-            let due = guard
-                .map(|t| t.elapsed() >= Duration::from_secs(15))
-                .unwrap_or(true);
-            if due {
-                *guard = Some(Instant::now());
-            }
-            due
-        };
-        let warmup_cancel = CancellationToken::new();
-        if should_warm_tts {
-            if let Ok(mut guard) = self.active_warmup_cancel.lock() {
-                if let Some(prev) = guard.replace(warmup_cancel.clone()) {
-                    prev.cancel();
-                }
-            }
-        }
         let llm_client = self.llm_client.clone();
-        let tts_client = self.tts_client.clone();
         tokio::spawn(async move {
-            let llm_fut = llm_client.warmup_voice_llm(&thread_id, &user_jwt, &models);
-            let tts_fut = async {
-                if should_warm_tts {
-                    Some(tts_client.warmup_cosyvoice(&voice_id, &warmup_cancel).await)
-                } else {
-                    None
-                }
-            };
-            let (llm_res, tts_res) = tokio::join!(llm_fut, tts_fut);
+            let llm_res = llm_client
+                .warmup_voice_llm(
+                    &thread_id,
+                    &user_jwt,
+                    &models,
+                    system_prompt_override.as_deref(),
+                )
+                .await;
             let llm_summary = match llm_res {
                 Ok((model, ms)) => format!("ok({} {}ms)", model, ms),
                 Err(err) => format!("err({})", err),
             };
-            let tts_summary = match tts_res {
-                Some(Ok((spk, ms))) => format!("ok({} {}ms)", spk, ms),
-                Some(Err(err)) => format!("err({})", err),
-                None => "debounced".to_string(),
-            };
-            eprintln!(
-                "[voice-media] warmup({}) done llm={} tts={}",
-                reason, llm_summary, tts_summary
-            );
+            eprintln!("[voice-media] warmup({}) done llm={}", reason, llm_summary);
         });
     }
 

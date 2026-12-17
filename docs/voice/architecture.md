@@ -1,7 +1,7 @@
 # 实时语音全链路架构（SSOT）
 
 > **权威基线**：`crates/voice-media/src/rtc/*`、`crates/gateway-server/src/{domains/chat/http,server/ext,core/config}.rs`、`contracts/proto/agent/v2/voice_signaling.proto`  
-> **配套专题**：[状态机与打断/判停规范](./state-machine.md) · [语音通信协议规范](./protocol.md) · [语音模块总览](../modules/06-voice.md)
+> **配套专题**：[状态机与打断/判停规范](./state-machine.md) · [语音通信协议规范](./protocol.md) · [PSTN 代打电话三方房间规范](./pstn-design.md) · [语音模块总览](../modules/06-voice.md)
 
 ---
 
@@ -54,7 +54,8 @@ flowchart LR
 | `agent-react-livekit.service` | `127.0.0.1:7880`（HTTP/WS）<br/>`7881`（TCP）<br/>`50000-50100/udp`（媒体） | 系统托管 | WebRTC SFU 媒体路由与可靠 DataChannel 转发 |
 | `agent-react-voice-media.service` | `127.0.0.1:18201` | `3G` | Rust 全双工媒体引擎：Silero VAD v5 + Paraformer + SenseVoiceSmall、两阶段打断、直连 LLM HTTP/2 SSE、双向流 TTS 与 20ms WebRTC Pacer |
 | `agent-turn-detector.service` | `127.0.0.1:18202` | `1536M` | CPU ONNX 双信号语义/韵律判停融合服务（Smart Turn v3.2 + LiveKit turn-detector v0.4.1-intl） |
-| `cosyvoice-tts.service` | `127.0.0.1:19880` | `8G` | 本地 GPU CosyVoice2-0.5B（`COSYVOICE_TOKEN_HOP_LEN=25`），提供 `/ws/tts` 双向流与 `/tts` 试听/预热 |
+| `cosyvoice-tts.service` | `127.0.0.1:19880` | `8G` | 本地 GPU 多引擎 TTS 网关（默认 Qwen3-TTS，支持热切 CosyVoice3 / CosyVoice2），提供 `/ws/tts` 双向流与 `/tts` 试听/预热 |
+| `agent-react-pstn-bridge.service` | `127.0.0.1:18203` | `256M`（`MemoryHigh=128M`） | Rust PSTN 三方电话桥接网关（`BluezHfpDriver` / 预留 `UsbVoLteModemDriver` / `MockPstnDriver`），负责硬件信令、WebRTC AEC3/NS/HPF/AGC 与 8kHz↔16kHz 重采样桥接、未接通门控与终态归档回调 |
 
 ---
 
@@ -65,23 +66,25 @@ flowchart LR
 ```text
 crates/voice-media/src/
 ├── main.rs                 # CLI (--check / --serve) 与内部控制面 HTTP (:18201)
-├── signaling.rs            # serde_json 标准 Proto3 oneof JSON（11 下行事件 + 4 上行指令）
+├── signaling.rs            # serde_json 标准 Proto3 oneof JSON（13 下行事件 + 9 上行指令）
+├── control_tags.rs         # PSTN 流式 LLM 控制标签拦截器（[DTMF:X] / [END_CALL] / [END_CALL:<reason>]）
+├── pstn_policy.rs          # 驱动无关 PSTN 单调生命周期门控（Unanswered->Active->Ended）与运营商失败播报识别
 ├── rtc/
 │   ├── mod.rs              # SignalingBus（Arc<Room> + AtomicU64 单调序号发布总线，零循环依赖）
 │   ├── registry.rs         # VoiceEngine / VoiceEngineConfig / RAII 会话注册表 / 并发预热调度
 │   ├── room_session.rs     # LiveKit 房间生命周期、600s 空闲超时、24kHz 下行音轨发布与上行订阅
-│   ├── uplink.rs           # 16kHz 上行主循环：Silero VAD v5 + ASR + 双信号判停 + 两阶段打断
+│   ├── uplink.rs           # 16kHz 上行主循环：Silero VAD v5 + ASR + 双信号判停 + 两阶段打断 + PSTN 门控
 │   └── turn_executor.rs    # 严格串行回合执行器（取消旧轮次并 await 退出 -> 问候快路径或 LLM->TTS）
-├── rtc_control.rs          # 客户端 4 种 DataChannel 控制指令分发与 MutableSessionState
-├── asr_pipeline.rs         # TurnAsrPipeline（Dual/Zipformer/SenseVoice）+ UtteranceFilter 滤噪
+├── rtc_control.rs          # 客户端 9 种 DataChannel 控制指令分发与 MutableSessionState
+├── asr_pipeline/           # TurnAsrPipeline（Dual/Zipformer/SenseVoice）+ UtteranceFilter 滤噪
 ├── vad_silero.rs           # Silero VAD v5 (Sherpa ONNX C-API，min_silence_duration=0.10)
 ├── asr_streaming.rs        # 后台流式 Paraformer/Zipformer（仅辅助判停与打断确认，不推草稿字幕）
 ├── asr_sensevoice.rs       # SenseVoiceSmall 离线句尾精修（自动标点、ITN、语种、情绪、声学事件）
 ├── turn.rs                 # BargeInController（30ms SoftPause / 150ms HardCancel / ResumePlayback）
 ├── turn_detector.rs        # DualTurnDetectorClient（:18202/v1/turn-predict，160ms 超时回退启发式）
 ├── greeting.rs             # GreetingCache（启动预合成 24kHz PCM 问候语，RAM <10ms TTFA）
-├── llm_client.rs           # voice-prepare -> 持久 HTTP/2 直连上游 LLM SSE -> voice-commit
-├── tts_client.rs           # CosyVoice2 /ws/tts 双向流 + Edge-TTS (MP3->ffmpeg) + PcmByteDecoder
+├── llm_client/             # voice-prepare -> 持久 HTTP/2 直连上游 LLM SSE -> voice-commit
+├── tts_client.rs           # /ws/tts 双向流 + Edge-TTS (MP3->ffmpeg) + PcmByteDecoder
 ├── playback.rs             # 线程安全 24kHz PCM 队列 + 20ms (480 样本 / 960B) WebRTC Pacer
 ├── audio.rs                # 零堆分配 RMS、280ms Pre-roll 环形缓冲、16k<->24k 重采样、30ms 淡入淡出
 └── sherpa_ffi.rs           # libloading 动态加载 libsherpa-onnx-c-api.so
@@ -153,7 +156,7 @@ sequenceDiagram
 ## 4. 低延迟三核心机制
 
 ### 4.1 首句问候 RAM 预合成快路径（`<10ms` TTFA）
-- **启动后台预热**：`voice-media` 启动时调用 `GreetingCache::spawn_prewarm()`，为默认克隆音色（`my_voice`、`my_voice_calm`）预先合成 3 条自然问候回复的 24kHz mono s16le PCM 缓存至内存。
+- **启动后台预热**：`voice-media` 启动时调用 `GreetingCache::spawn_prewarm()`，为默认克隆音色（`my_voice`、`my_voice_calm`、`my_voice_bright`）预先合成自然问候回复的 24kHz mono s16le PCM 缓存至内存。
 - **命中条件**：仅在会话内**首个有效用户轮次**（`is_first_valid_turn == true`）、用户文本通过 `is_pure_greeting()` 匹配纯短问候（长度 `<= 16` 字符且不含实质问题，自动剥离语气助词如“你好啊”→“你好”）、语速接近 `1.0`（`|speed - 1.0| <= 0.08`）且路由为 CosyVoice2 音色时触发。
 - **执行链路**：直接将 RAM 中 24kHz PCM 写入 `PlaybackBuffer`（TTFA `<10ms`），同时下发 `assistant_token`，后台异步调用 `/api/chat/voice-commit` 持久化 `user_text` 与 `assistant_text`，并在提交后立即触发一次并发预热以加速第 2 轮实质对话。
 
@@ -174,9 +177,10 @@ sequenceDiagram
 ## 5. 音色目录与语音红线
 
 ### 5.1 系统音色与推理路由
-- **2 个本地 GPU 克隆音色（`cosyvoice-tts.service` `:19880`，默认 Qwen3-TTS 原生双工流，支持控制台热切 CosyVoice3 / CosyVoice2）**：
+- **3 个本地 GPU 克隆音色（`cosyvoice-tts.service` `:19880`，默认 Qwen3-TTS 原生双工流，支持控制台热切 CosyVoice3 / CosyVoice2）**：
   - `local:cosyvoice2:my_voice`（专属音色 · 自然对话）
   - `local:cosyvoice2:my_voice_calm`（专属音色 · 舒缓讲述）
+  - `local:cosyvoice2:my_voice_bright`（专属音色 · 明亮清晰）
   - 走 `/ws/tts` 双向 WebSocket 流式合成，输出原生 `24000 Hz / 1 ch / s16le PCM`。
 - **3 个免费 Edge-TTS 系统音色**：
   - `local:edge-tts:zh-CN-XiaoxiaoNeural`（晓晓）

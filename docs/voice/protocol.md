@@ -1,7 +1,7 @@
 # 实时语音通信协议规范（SSOT）
 
 > **权威基线**：`contracts/proto/agent/v2/voice_signaling.proto`、`crates/voice-media/src/{signaling,main,tts_client,turn_detector,llm_client}.rs`、`crates/gateway-server/src/{server/router,domains/chat/http,server/ext}.rs`  
-> **配套专题**：[全链路语音架构](./architecture.md) · [状态机与打断/判停规范](./state-machine.md)
+> **配套专题**：[全链路语音架构](./architecture.md) · [状态机与打断/判停规范](./state-machine.md) · [PSTN 代打电话三方房间规范](./pstn-design.md)
 
 ---
 
@@ -11,10 +11,10 @@
 
 | 方法与路径 | 用途 | 关键请求参数 | 响应结构 / 说明 |
 | :--- | :--- | :--- | :--- |
-| `GET /api/voice/config` | Web/Android 统一语音配置与可用音色目录 | 无 | `200`: `{ default_voice, asr_models, tts_models, system_voices, voices }`；`system_voices` 动态探测 CosyVoice2 `/health` 返回 2 个本地克隆音色（`my_voice` / `my_voice_calm`）并附带 3 个 Edge-TTS 音色（`zh-CN-XiaoxiaoNeural` / `zh-CN-YunxiNeural` / `zh-HK-HiuMaanNeural`） |
+| `GET /api/voice/config` | Web/Android 统一语音配置与可用音色目录 | 无 | `200`: `{ default_voice, asr_models, tts_models, system_voices, voices }`；`system_voices` 动态探测本地 GPU TTS 网关 `/health` 返回 3 个本地克隆音色（`my_voice` / `my_voice_calm` / `my_voice_bright`）并附带 3 个 Edge-TTS 音色（`zh-CN-XiaoxiaoNeural` / `zh-CN-YunxiNeural` / `zh-HK-HiuMaanNeural`） |
 | `GET /api/voice/voices` | 查询当前用户私有克隆音色列表 | 无 | `200`: `VoiceProfile[]`（`id`, `name`, `model_id`, `upstream_voice_id`, `status`, `language: "zh-CN"`, `is_free: true`, `is_cloned: true`, `sample_rate: 24000`） |
 | `POST /api/voice/sessions`<br/>`POST /api/voice/webrtc/session` | 创建 LiveKit 语音房间、签发 HS256 JWT 并调度 `voice-media` 进房 | `{ conversation_id / thread_id, voice_id / system_model_id, speed? }`（`speed ∈ [0.5, 2.0]`，默认 `1.0`；`asr_mode` 锁定 `"dual"`） | `200`: `{ session_id, livekit_url, token, room_name, voice_id, output_sample_rate: 24000 }`；错误码 `400 INVALID_SPEED`、`503 VOICE_NOT_CONFIGURED`、`503 VOICE_MEDIA_UNAVAILABLE` |
-| `POST /api/voice/preview` | 音色试听（代理请求 CosyVoice2 `:19880/tts`） | `{ voice_id, text?, speed? }` | `200` 音频流；失败显式报错，严禁静默跨音色降级 |
+| `POST /api/voice/preview` | 音色试听（代理请求本地 GPU TTS 网关 `:19880/tts`） | `{ voice_id, text?, speed? }` | `200` 音频流；失败显式报错，严禁静默跨音色降级 |
 | `POST /api/voice/delete` | 删除用户私有克隆音色 | `{ voice_id }` | `200`: `{ deleted: true }`（联动异步清理存储资产） |
 | `GET /api/voice/asr-model/info` | Android 端侧离线 ASR 模型元信息 | 无 | `200`: 模型版本、文件大小与下载路径 |
 | `GET /api/voice/asr-model/download`<br/>`GET /api/voice/asr-model/streaming-zipformer/download` | Android 端侧离线模型下载 | 无 | `200` 二进制归档流 |
@@ -89,7 +89,7 @@
 | :--- | :---: | :--- |
 | `GET /health`、`GET /healthz` | 无 | 返回 `{ status: "ok", service: "voice-media", output_sample_rate: 24000, preroll_ms: 280, asr_ready, vad_engine, default_asr_mode, streaming_asr_ready, sensevoice_ready, active_sessions }` |
 | `GET /readyz` | 无 | 执行启动自检（环形缓冲、重采样、淡出、VAD、打断机、信令编解码、PlaybackBuffer），成功 `200`，失败 `503` |
-| `POST /v1/sessions/join` | `X-Internal-Secret` | 接收 `{ session_id, room_name, livekit_url, agent_token, user_jwt, conversation_id, voice_id, speed, asr_mode }`，异步接入 LiveKit 房间 |
+| `POST /v1/sessions/join` | `X-Internal-Secret` | 接收 `{ session_id, room_name, livekit_url, agent_token, user_jwt, conversation_id, voice_id, speed, asr_mode, call_mode?, target_audio_identity?, system_prompt_override?, opening_line?, call_id?, phone_number?, contact_name? }`，异步接入 LiveKit 房间 |
 | `POST /v1/sessions/leave` | `X-Internal-Secret` | 接收 `{ room_name }`，取消会话任务并离开房间，返回 `{ status: "ok", removed: bool }` |
 | `POST /v1/signaling/validate` | 无 | 校验并规范化回显 `VoiceSignalingEvent` Proto3 oneof JSON |
 
@@ -129,9 +129,9 @@
 
 | 协议与路径 | 用途 | 交互契约 |
 | :--- | :--- | :--- |
-| `GET /health` | 健康与可用音色探测 | 返回 `{ status, speakers: ["my_voice", "my_voice_calm"] }` |
-| `POST /tts` | HTTP 流式合成、音色试听、启动问候预合成与进房 GPU 预热 | JSON 请求 `{ text, voice, speed, format: "pcm" \| "mp3" }`；CosyVoice2 返回原生 24kHz mono s16le PCM 流，Edge-TTS 返回 MP3 流 |
-| `WS /ws/tts` | CosyVoice2 **双向流式合成**（实时通话主链路） | 1. 客户端首帧发送 JSON 初始化：`{"voice":"my_voice","speed":1.0}`<br/>2. 逐个 LLM delta 发送 JSON：`{"text":"今天天气不错"}`（保留英文空格，仅剥离 `*`/`#`/`~`/`>`/`|`/`\``）<br/>3. LLM 结束后发送 `{"eof":true}`，**禁止立即发送 WS Close 帧**（避免 RFC 6455 对端断流丢弃尾包）<br/>4. 服务端持续推送二进制 `24000 Hz / 1 ch / s16le PCM` 帧，合成完毕后由服务端主动关闭连接（单帧读超时 `25 s`） |
+| `GET /health` | 健康与可用音色探测 | 返回 `{ status, active_engine, speakers: ["my_voice", "my_voice_calm", "my_voice_bright"] }` |
+| `POST /tts` | HTTP 流式合成、音色试听、启动问候预合成与进房 GPU 预热 | JSON 请求 `{ text, voice, speed, format: "pcm" \| "mp3" }`；本地 GPU TTS 引擎返回原生 24kHz mono s16le PCM 流，Edge-TTS 返回 MP3 流 |
+| `WS /ws/tts` | 本地 GPU TTS 网关 **双向流式合成**（实时通话主链路） | 1. 客户端首帧发送 JSON 初始化：`{"voice":"my_voice","speed":1.0}`<br/>2. 逐个 LLM delta 发送 JSON：`{"text":"今天天气不错"}`（保留英文空格，仅剥离 `*`/`#`/`~`/`>`/`|`/`\``）<br/>3. LLM 结束后发送 `{"eof":true}`，**禁止立即发送 WS Close 帧**（避免 RFC 6455 对端断流丢弃尾包）<br/>4. 服务端持续推送二进制 `24000 Hz / 1 ch / s16le PCM` 帧，合成完毕后由服务端主动关闭连接（单帧读超时 `25 s`） |
 
 ---
 
@@ -139,7 +139,7 @@
 
 严格对齐 `contracts/proto/agent/v2/voice_signaling.proto` 与 `crates/voice-media/src/signaling.rs`（`serde_json` 标准序列化），通过 LiveKit **可靠（`reliable: true`）** DataChannel 传输。
 
-### 3.1 下行事件（Server → Client，共 11 种）
+### 3.1 下行事件（Server → Client，共 13 种）
 
 外层信封结构：
 
@@ -166,8 +166,10 @@
 | 9 | `assistant_token` | `{ "turn_id": string, "text": string }` | 助手流式字幕增量（或首句问候快路径整句文本） |
 | 10 | `turn_done` | `{ "turn_id": string, "ttfa_ms": u32, "e2e_ms": u32 }` | 本轮播报结束，释放 `VoiceTurnGate` 并上报 TTFA / E2E 延迟指标 |
 | 11 | `error` | `{ "code": string, "message": string }` | 显式错误上报（如 `VOICE_TURN_ERROR`、`TTS_STREAM_ERROR`），绝不静默降级 |
+| 12 | `call_state` | `{ "call_id": string, "state": string, "phone_number": string, "contact_name": string, "driver": string, "reason": string, "duration_ms": u64 }` | PSTN 通话状态广播（`dialing` / `ringing` / `active` / `human_takeover` / `ended` / `failed`） |
+| 13 | `dtmf_sent` | `{ "call_id": string, "digit": string }` | PSTN 分机号/IVR 按键已下发回执 |
 
-### 3.2 上行控制指令（Client → Server，共 4 种）
+### 3.2 上行控制指令（Client → Server，共 9 种）
 
 采用 `serde(tag = "type", rename_all = "snake_case")` 扁平 JSON 格式：
 
@@ -177,6 +179,11 @@
 | 2 | `text_turn` | `{ "type": "text_turn", "text": string }` | 客户端文本直接触发一轮助手回复（置位 `client_asr_active` 并 3s 内文本去重） |
 | 3 | `interrupt` | `{ "type": "interrupt" }` | 立即取消在途轮次、清空 `PlaybackBuffer` 并下发 `hard_cancel` |
 | 4 | `speech_end` | `{ "type": "speech_end" }` | 唤醒 `speech_end_notify`，通知 `TurnAsrPipeline` 立即 `flush()` 提交当前语句 |
+| 5 | `call_active` | `{ "type": "call_active", "opening_line"?: string }` | `pstn-bridge` 捕获对端接通后触发 AI 首句开场白 |
+| 6 | `human_takeover` | `{ "type": "human_takeover", "active": bool }` | 切换人工接管（暂停/恢复 AI 回复，保持实时 ASR 字幕） |
+| 7 | `send_dtmf` | `{ "type": "send_dtmf", "digits": string }` | 请求 `pstn-bridge` 发送 DTMF 按键（`0-9`, `*`, `#`） |
+| 8 | `whisper_hint` | `{ "type": "whisper_hint", "text": string, "speak_now": bool }` | PSTN 通话中主人在端侧发送实时提词/指令（`speak_now=true` 时立即触发转述，`false` 时注入下一轮上下文） |
+| 9 | `hangup_call` | `{ "type": "hangup_call", "reason"?: string }` | 请求 `pstn-bridge` 挂断电话，同时触发 `voice-media` 立即置终态、`HardCancel` 停播并退出房间 |
 
 ### 3.3 线格式示例
 

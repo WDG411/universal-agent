@@ -157,9 +157,18 @@ fn to_serde_value(value: &JsonValue) -> serde_json::Value {
     match value {
         JsonValue::Null => serde_json::Value::Null,
         JsonValue::Bool(b) => serde_json::Value::Bool(*b),
-        JsonValue::Number(n) => serde_json::Number::from_f64(*n)
-            .map(serde_json::Value::Number)
-            .unwrap_or(serde_json::Value::Null),
+        JsonValue::Number(n) => {
+            if n.is_finite()
+                && n.fract() == 0.0
+                && *n >= -9_007_199_254_740_991.0
+                && *n <= 9_007_199_254_740_991.0
+            {
+                return serde_json::Value::Number(serde_json::Number::from(*n as i64));
+            }
+            serde_json::Number::from_f64(*n)
+                .map(serde_json::Value::Number)
+                .unwrap_or(serde_json::Value::Null)
+        }
         JsonValue::String(s) => serde_json::Value::String(s.clone()),
         JsonValue::Array(arr) => {
             serde_json::Value::Array(arr.iter().map(to_serde_value).collect())
@@ -187,5 +196,8 @@ mod tests {
         let arr = parsed.get("arr").and_then(|v| v.as_array()).unwrap();
         assert_eq!(arr[1].as_str(), Some("b\n\"c"));
         assert_eq!(json_string("b\n\"c"), "\"b\\n\\\"c\"");
+        let serialized = serialize_json_value(&parsed);
+        assert!(serialized.contains("\"count\":42"), "got {serialized}");
+        assert!(!serialized.contains("42.0"), "got {serialized}");
     }
 }
