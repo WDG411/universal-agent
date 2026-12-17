@@ -318,12 +318,13 @@ class PstnRecordingPlayerController(
                                         stopProgressTicker()
                                         withContext(Dispatchers.IO) {
                                             synchronized(lock) { releaseLocked() }
+                                            runCatching { audioFile.delete() }
                                         }
                                         _playback.update {
                                             it.copy(
                                                 isLoading = false,
                                                 isPlaying = false,
-                                                error = "录音播放失败（$what/$extra）",
+                                                error = "录音播放失败（$what/$extra），已清理异常缓存，请重试",
                                             )
                                         }
                                     }
@@ -357,6 +358,7 @@ class PstnRecordingPlayerController(
                         }
                     } catch (err: Throwable) {
                         runCatching { created?.release() }
+                        runCatching { audioFile.delete() }
                         throw err
                     }
                 }

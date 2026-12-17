@@ -22,7 +22,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -32,33 +31,25 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,11 +61,7 @@ import androidx.compose.ui.unit.dp
 import com.agentreact.android.core.media.AttachmentMessageComposer
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.KnowledgeDocumentItem
-import com.agentreact.android.core.network.KnowledgeRetrievalConfig
 import com.agentreact.android.core.network.ModelMetaResponse
-import com.agentreact.android.ui.models.ModelPickerOption
-import com.agentreact.android.ui.models.ModelRolePickerSheet
-import com.agentreact.android.ui.models.ModelRoleSelectorCard
 import com.agentreact.android.ui.theme.FeedbackBanners
 import com.agentreact.android.ui.theme.FlDataTable
 import com.agentreact.android.ui.theme.FlSectionHeader
@@ -84,7 +71,6 @@ import com.agentreact.android.ui.theme.FlTonalCard
 import com.agentreact.android.ui.theme.LocalOnToggleTheme
 import com.agentreact.android.ui.theme.SegmentedPillTabs
 import com.agentreact.android.ui.theme.ThemeToggleButton
-import kotlin.math.roundToInt
 
 private fun docStatusLabel(doc: KnowledgeDocumentItem): String = when (doc.status) {
     "ready" -> "已就绪"

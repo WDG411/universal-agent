@@ -222,4 +222,45 @@ class AuthorizedHttpTransportTest {
         )
         assertEquals(RefreshResult.NetworkError, offlineTransport.refreshSessionBlocking("expired-token"))
     }
+
+    @Test
+    fun `getBytes rejects HTTP 202 processing JSON and accepts HTTP 200 audio bytes`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val transport = createTransport(
+                baseUrl = server.url("").toString().trimEnd('/'),
+                accessToken = { "valid-token" },
+                refreshToken = { "valid-refresh" },
+            )
+
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(202)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"error":"RECORDING_PROCESSING","message":"通话录音正在转码归档中，请稍候"}"""),
+            )
+            var thrown: IOException? = null
+            try {
+                transport.getBytes("/pstn/calls/c1/recording")
+            } catch (err: IOException) {
+                thrown = err
+            }
+            assertNotNull("HTTP 202 JSON must be rejected by getBytes", thrown)
+            assertEquals(true, thrown?.message?.contains("HTTP 202"))
+
+            val audioPayload = byteArrayOf(0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70)
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "audio/mp4")
+                    .setBody(okio.Buffer().write(audioPayload)),
+            )
+            val (bytes, mediaType) = transport.getBytes("/pstn/calls/c1/recording")
+            assertEquals("audio/mp4", mediaType)
+            assertEquals(audioPayload.size, bytes.size)
+        } finally {
+            server.shutdown()
+        }
+    }
 }
