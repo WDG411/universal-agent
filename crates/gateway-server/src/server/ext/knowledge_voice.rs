@@ -504,10 +504,43 @@ impl GatewayApp {
                 Err(e) => return HttpResponse::error(500, "LIVEKIT_TOKEN_ERROR", &e),
             };
 
+        // Extract optional custom model role bindings and mounted knowledge base IDs
+        let models_json = json
+            .get("models")
+            .and_then(|v| v.as_object())
+            .map(|obj| {
+                let entries: Vec<String> = obj
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let role = k.trim();
+                        let mid = v.as_str()?.trim();
+                        if role.is_empty() || mid.is_empty() {
+                            None
+                        } else {
+                            Some(format!("{}:{}", json_string(role), json_string(mid)))
+                        }
+                    })
+                    .collect();
+                format!("{{{}}}", entries.join(","))
+            })
+            .unwrap_or_else(|| "{}".to_string());
+        let kb_ids_json = json
+            .get("kb_ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                let items: Vec<String> = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                    .map(json_string)
+                    .collect();
+                format!("[{}]", items.join(","))
+            })
+            .unwrap_or_else(|| "[]".to_string());
+
         // Dispatch pure-Rust voice-media agent into the LiveKit room BEFORE issuing the client token
         // so clients never join a ghost room when voice-media is unreachable.
         let join_payload = format!(
-            r#"{{"session_id":{},"room_name":{},"livekit_url":{},"agent_token":{},"user_jwt":{},"conversation_id":{},"voice_id":{},"speed":{},"asr_mode":{}}}"#,
+            r#"{{"session_id":{},"room_name":{},"livekit_url":{},"agent_token":{},"user_jwt":{},"conversation_id":{},"voice_id":{},"speed":{},"asr_mode":{},"models":{},"kb_ids":{}}}"#,
             json_string(&session_id),
             json_string(&room_name),
             json_string(&voice_cfg.livekit_internal_url),
@@ -517,6 +550,8 @@ impl GatewayApp {
             json_string(voice_id),
             speed,
             json_string(asr_mode),
+            models_json,
+            kb_ids_json,
         );
         if let Err(err) = dispatch_voice_media_join(
             &voice_cfg.voice_media_http_url,

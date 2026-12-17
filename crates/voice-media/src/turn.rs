@@ -153,6 +153,24 @@ fn classify_partial(partial_text: Option<&str>) -> PartialKind {
     }
 }
 
+/// Minimum uplink RMS required during assistant playback before VAD can trigger barge-in.
+/// Filters speaker bleed / residual AEC echo (typically rms 0.003-0.015) from self-cancelling.
+pub const DEFAULT_ECHO_RMS_FLOOR: f32 = 0.025;
+/// Lower playback echo floor for PSTN telephony (hardware handset AEC + lower far-end level).
+pub const DEFAULT_PSTN_ECHO_RMS_FLOOR: f32 = 0.010;
+/// High-energy uplink RMS threshold allowing fallback hard-cancel even if streaming ASR has
+/// not yet emitted a partial token (e.g. short single-word/English interruptions).
+pub const DEFAULT_HIGH_ENERGY_BARGE_IN_RMS: f32 = 0.045;
+/// High-energy fallback threshold calibrated for PSTN telephony uplink levels.
+pub const DEFAULT_PSTN_HIGH_ENERGY_BARGE_IN_RMS: f32 = 0.025;
+/// Confirmation window (ms) for fallback empty-partial hard-cancel under high energy.
+pub const DEFAULT_HIGH_ENERGY_CONFIRM_MS: u32 = 450;
+/// Grace period (ms) inside `SoftPaused` for brief syllable/consonant energy dips before resuming.
+pub const DEFAULT_SOFT_PAUSE_DIP_GRACE_MS: u32 = 80;
+/// Minimum cumulative high-energy speech duration (ms) within the SoftPaused window required
+/// before an empty-partial fallback hard-cancel is permitted.
+const MIN_HIGH_ENERGY_SPEECH_MS: u32 = 160;
+
 #[derive(Debug, Clone, Copy)]
 pub struct TurnConfig {
     pub soft_pause_fade_ms: u32,
@@ -162,6 +180,14 @@ pub struct TurnConfig {
     pub hard_cancel_confirm_ms: u32,
     /// Extended confirmation window while streaming ASR partial stays within the backchannel whitelist.
     pub backchannel_confirm_ms: u32,
+    /// Minimum RMS required during active playback to consider VAD onset as potential barge-in.
+    pub echo_rms_floor: f32,
+    /// High-energy RMS threshold allowing empty-partial fallback hard-cancel after `high_energy_confirm_ms`.
+    pub high_energy_barge_in_rms: f32,
+    /// Confirmation duration (ms) for tiered RMS empty-partial evaluation during playback.
+    pub high_energy_confirm_ms: u32,
+    /// Brief silence/energy-dip tolerance (ms) inside `SoftPaused` to avoid resetting mid-word.
+    pub soft_pause_dip_grace_ms: u32,
     pub short_silence_ms: u32,
     pub hard_silence_ms: u32,
     pub semantic_complete_threshold: f32,
@@ -173,9 +199,24 @@ impl Default for TurnConfig {
             soft_pause_fade_ms: 30,
             hard_cancel_confirm_ms: 220,
             backchannel_confirm_ms: 550,
+            echo_rms_floor: DEFAULT_ECHO_RMS_FLOOR,
+            high_energy_barge_in_rms: DEFAULT_HIGH_ENERGY_BARGE_IN_RMS,
+            high_energy_confirm_ms: DEFAULT_HIGH_ENERGY_CONFIRM_MS,
+            soft_pause_dip_grace_ms: DEFAULT_SOFT_PAUSE_DIP_GRACE_MS,
             short_silence_ms: 180,
             hard_silence_ms: 750,
             semantic_complete_threshold: 0.72,
+        }
+    }
+}
+
+impl TurnConfig {
+    /// Returns a barge-in config tuned for PSTN telephony (lower far-end RMS, handset AEC).
+    pub fn for_pstn() -> Self {
+        Self {
+            echo_rms_floor: DEFAULT_PSTN_ECHO_RMS_FLOOR,
+            high_energy_barge_in_rms: DEFAULT_PSTN_HIGH_ENERGY_BARGE_IN_RMS,
+            ..Self::default()
         }
     }
 }
@@ -184,6 +225,8 @@ impl Default for TurnConfig {
 pub struct BargeInController {
     cfg: TurnConfig,
     state: PlaybackState,
+    soft_pause_high_energy_ms: u32,
+    soft_pause_dip_ms: u32,
     soft_pause_count: u32,
     hard_cancel_count: u32,
     resume_count: u32,
@@ -194,6 +237,8 @@ impl BargeInController {
         Self {
             cfg,
             state: PlaybackState::Idle,
+            soft_pause_high_energy_ms: 0,
+            soft_pause_dip_ms: 0,
             soft_pause_count: 0,
             hard_cancel_count: 0,
             resume_count: 0,
@@ -239,12 +284,16 @@ impl BargeInController {
 
     pub fn finish_speaking(&mut self) {
         self.state = PlaybackState::Idle;
+        self.soft_pause_high_energy_ms = 0;
+        self.soft_pause_dip_ms = 0;
     }
 
     /// Transitions `SoftPaused -> Speaking` when a swallowed backchannel final forces resume.
     pub fn force_resume(&mut self) -> bool {
         if matches!(self.state, PlaybackState::SoftPaused { .. }) {
             self.state = PlaybackState::Speaking;
+            self.soft_pause_high_energy_ms = 0;
+            self.soft_pause_dip_ms = 0;
             self.resume_count = self.resume_count.saturating_add(1);
             true
         } else {
@@ -254,9 +303,120 @@ impl BargeInController {
 
     pub fn reset(&mut self) {
         self.state = PlaybackState::Idle;
+        self.soft_pause_high_energy_ms = 0;
+        self.soft_pause_dip_ms = 0;
         self.soft_pause_count = 0;
         self.hard_cancel_count = 0;
         self.resume_count = 0;
+    }
+
+    /// Processes a 20ms frame with tiered RMS echo-gating during active assistant playback:
+    /// - `rms < echo_rms_floor` (default 0.025, PSTN 0.010): ignored as speaker bleed/echo while Speaking.
+    /// - Inside `SoftPaused`: applies hysteresis (`sustain_rms = echo_rms_floor * 0.5`) plus a brief
+    ///   `soft_pause_dip_grace_ms` (80ms) window so natural 20-60ms syllable/consonant dips never
+    ///   prematurely reset an active interruption before streaming ASR emits its first token.
+    /// - `echo_rms_floor <= rms < high_energy_barge_in_rms`: requires a non-backchannel streaming
+    ///   ASR `partial` to `HardCancel`; resumes playback if no real speech appears within `high_energy_confirm_ms`.
+    /// - `rms >= high_energy_barge_in_rms`: escalates immediately on real speech `partial`, or falls
+    ///   back to `HardCancel` after `high_energy_confirm_ms` once sustained high-energy speech is observed.
+    pub fn on_frame_with_rms(
+        &mut self,
+        frame_ms: u32,
+        speech_detected: bool,
+        rms: f32,
+        partial_text: Option<&str>,
+    ) -> BargeInAction {
+        let partial_kind = classify_partial(partial_text);
+        let above_echo_floor = rms.is_finite() && rms >= self.cfg.echo_rms_floor;
+        let sustain_floor = self.cfg.echo_rms_floor * 0.5;
+        let above_sustain_floor = rms.is_finite() && rms >= sustain_floor;
+        let is_high_energy = rms.is_finite() && rms >= self.cfg.high_energy_barge_in_rms;
+
+        match self.state {
+            PlaybackState::Idle => BargeInAction::None,
+            PlaybackState::Speaking => {
+                if !above_echo_floor {
+                    return BargeInAction::None;
+                }
+                if matches!(partial_kind, PartialKind::RealSpeech) {
+                    self.state = PlaybackState::Idle;
+                    self.soft_pause_high_energy_ms = 0;
+                    self.soft_pause_dip_ms = 0;
+                    self.hard_cancel_count = self.hard_cancel_count.saturating_add(1);
+                    return BargeInAction::HardCancel;
+                }
+                if speech_detected {
+                    self.state = PlaybackState::SoftPaused {
+                        elapsed_ms: frame_ms,
+                    };
+                    self.soft_pause_high_energy_ms = if is_high_energy { frame_ms } else { 0 };
+                    self.soft_pause_dip_ms = 0;
+                    self.soft_pause_count = self.soft_pause_count.saturating_add(1);
+                    return BargeInAction::SoftPause {
+                        fade_out_ms: self.cfg.soft_pause_fade_ms,
+                    };
+                }
+                BargeInAction::None
+            }
+            PlaybackState::SoftPaused { elapsed_ms } => {
+                if matches!(partial_kind, PartialKind::RealSpeech) {
+                    self.state = PlaybackState::Idle;
+                    self.soft_pause_high_energy_ms = 0;
+                    self.soft_pause_dip_ms = 0;
+                    self.hard_cancel_count = self.hard_cancel_count.saturating_add(1);
+                    return BargeInAction::HardCancel;
+                }
+                if !speech_detected || !above_sustain_floor {
+                    self.soft_pause_dip_ms = self.soft_pause_dip_ms.saturating_add(frame_ms);
+                    if self.soft_pause_dip_ms >= self.cfg.soft_pause_dip_grace_ms {
+                        self.state = PlaybackState::Speaking;
+                        self.soft_pause_high_energy_ms = 0;
+                        self.soft_pause_dip_ms = 0;
+                        self.resume_count = self.resume_count.saturating_add(1);
+                        return BargeInAction::ResumePlayback;
+                    }
+                } else {
+                    self.soft_pause_dip_ms = 0;
+                }
+                let next_elapsed = elapsed_ms.saturating_add(frame_ms);
+                if speech_detected && is_high_energy {
+                    self.soft_pause_high_energy_ms =
+                        self.soft_pause_high_energy_ms.saturating_add(frame_ms);
+                }
+                match partial_kind {
+                    PartialKind::Backchannel => {
+                        if next_elapsed >= self.cfg.backchannel_confirm_ms {
+                            self.state = PlaybackState::Idle;
+                            self.soft_pause_high_energy_ms = 0;
+                            self.soft_pause_dip_ms = 0;
+                            self.hard_cancel_count = self.hard_cancel_count.saturating_add(1);
+                            return BargeInAction::HardCancel;
+                        }
+                    }
+                    PartialKind::Empty => {
+                        if next_elapsed >= self.cfg.high_energy_confirm_ms {
+                            if self.soft_pause_high_energy_ms >= MIN_HIGH_ENERGY_SPEECH_MS {
+                                self.state = PlaybackState::Idle;
+                                self.soft_pause_high_energy_ms = 0;
+                                self.soft_pause_dip_ms = 0;
+                                self.hard_cancel_count = self.hard_cancel_count.saturating_add(1);
+                                return BargeInAction::HardCancel;
+                            }
+                            self.state = PlaybackState::Speaking;
+                            self.soft_pause_high_energy_ms = 0;
+                            self.soft_pause_dip_ms = 0;
+                            self.resume_count = self.resume_count.saturating_add(1);
+                            return BargeInAction::ResumePlayback;
+                        }
+                    }
+                    PartialKind::RealSpeech => unreachable!(),
+                }
+                self.state = PlaybackState::SoftPaused {
+                    elapsed_ms: next_elapsed,
+                };
+                BargeInAction::None
+            }
+        }
     }
 
     /// Processes a 20ms audio frame VAD decision and optional streaming ASR partial transcript.
@@ -343,174 +503,5 @@ impl BargeInController {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn brief_cough_triggers_soft_pause_then_resumes_even_when_start_speaking_polled_every_frame() {
-        let mut ctrl = BargeInController::new(TurnConfig::default());
-        ctrl.start_speaking();
-
-        assert_eq!(
-            ctrl.on_frame(20, true, false),
-            BargeInAction::SoftPause { fade_out_ms: 30 }
-        );
-        // Simulate 50Hz uplink loop polling `playback.is_speaking() == true` every frame
-        ctrl.start_speaking();
-        assert_eq!(ctrl.state(), PlaybackState::SoftPaused { elapsed_ms: 20 });
-        assert_eq!(ctrl.on_frame(20, true, false), BargeInAction::None);
-
-        ctrl.start_speaking();
-        assert_eq!(ctrl.state(), PlaybackState::SoftPaused { elapsed_ms: 40 });
-        assert_eq!(
-            ctrl.on_frame(20, false, false),
-            BargeInAction::ResumePlayback
-        );
-        assert_eq!(ctrl.state(), PlaybackState::Speaking);
-        assert_eq!(ctrl.soft_pause_count(), 1);
-        assert_eq!(ctrl.resume_count(), 1);
-        assert_eq!(ctrl.hard_cancel_count(), 0);
-    }
-
-    #[test]
-    fn sustained_220ms_empty_partial_speech_escalates_to_hard_cancel_without_soft_pause_flood() {
-        let mut ctrl = BargeInController::new(TurnConfig::default());
-
-        // 11 x 20ms frames = 220ms (>= default 220ms confirm threshold)
-        let mut actions = Vec::new();
-        for _ in 0..11 {
-            ctrl.start_speaking();
-            actions.push(ctrl.on_frame(20, true, false));
-        }
-        assert_eq!(actions[0], BargeInAction::SoftPause { fade_out_ms: 30 });
-        for a in &actions[1..10] {
-            assert_eq!(*a, BargeInAction::None);
-        }
-        assert_eq!(actions[10], BargeInAction::HardCancel);
-        assert_eq!(ctrl.state(), PlaybackState::Idle);
-        assert_eq!(ctrl.soft_pause_count(), 1);
-        assert_eq!(ctrl.hard_cancel_count(), 1);
-    }
-
-    #[test]
-    fn asr_token_confirms_hard_cancel_immediately() {
-        let mut ctrl = BargeInController::new(TurnConfig::default());
-        ctrl.start_speaking();
-
-        assert_eq!(
-            ctrl.on_frame(20, true, false),
-            BargeInAction::SoftPause { fade_out_ms: 30 }
-        );
-        ctrl.start_speaking();
-        assert_eq!(ctrl.on_frame(20, true, true), BargeInAction::HardCancel);
-        assert_eq!(ctrl.state(), PlaybackState::Idle);
-    }
-
-    #[test]
-    fn prolonged_chinese_backchannel_resumes_playback_and_never_retriggers_on_stale_partial() {
-        let mut ctrl = BargeInController::new(TurnConfig::default());
-        ctrl.start_speaking();
-
-        // 0..180ms: VAD speaking, Paraformer has not emitted first partial yet (9 frames = 180ms < 220ms)
-        assert_eq!(
-            ctrl.on_frame_with_partial(20, true, None),
-            BargeInAction::SoftPause { fade_out_ms: 30 }
-        );
-        for _ in 0..8 {
-            ctrl.start_speaking();
-            assert_eq!(ctrl.on_frame_with_partial(20, true, None), BargeInAction::None);
-        }
-
-        // 180..360ms: Paraformer emits "好" -> "好的" (backchannel), total 360ms (< 550ms backchannel_confirm_ms)
-        for _ in 0..3 {
-            ctrl.start_speaking();
-            assert_eq!(
-                ctrl.on_frame_with_partial(20, true, Some("好")),
-                BargeInAction::None
-            );
-        }
-        for _ in 0..6 {
-            ctrl.start_speaking();
-            assert_eq!(
-                ctrl.on_frame_with_partial(20, true, Some("好的")),
-                BargeInAction::None
-            );
-        }
-        assert_eq!(ctrl.hard_cancel_count(), 0);
-
-        // User stops speaking while pipeline still holds stale partial "好的" until silence ceiling:
-        // must ResumePlayback cleanly and NOT re-trigger SoftPause on subsequent silent frames.
-        assert_eq!(
-            ctrl.on_frame_with_partial(20, false, Some("好的")),
-            BargeInAction::ResumePlayback
-        );
-        assert_eq!(ctrl.state(), PlaybackState::Speaking);
-        assert_eq!(
-            ctrl.on_frame_with_partial(20, false, Some("好的")),
-            BargeInAction::None
-        );
-        assert_eq!(ctrl.soft_pause_count(), 1);
-        assert_eq!(ctrl.resume_count(), 1);
-        assert_eq!(ctrl.hard_cancel_count(), 0);
-
-        // Final utterance "好的" arriving while assistant is still speaking must be swallowed,
-        // whereas in idle state (e.g. PSTN answer) it must NEVER be swallowed.
-        assert!(should_swallow_backchannel_final("好的。", true));
-        assert!(should_swallow_backchannel_final("明白", true));
-        assert!(should_swallow_backchannel_final("嗯嗯", true));
-        assert!(!should_swallow_backchannel_final("好的", false));
-        assert!(!should_swallow_backchannel_final("嗯", false));
-    }
-
-    #[test]
-    fn real_speech_non_backchannel_triggers_immediate_hard_cancel() {
-        let mut ctrl = BargeInController::new(TurnConfig::default());
-        ctrl.start_speaking();
-
-        assert_eq!(
-            ctrl.on_frame_with_partial(20, true, None),
-            BargeInAction::SoftPause { fade_out_ms: 30 }
-        );
-        // Backchannel prefix first, then real interruption word "好的但是" -> immediate HardCancel!
-        assert_eq!(
-            ctrl.on_frame_with_partial(20, true, Some("好的")),
-            BargeInAction::None
-        );
-        assert_eq!(
-            ctrl.on_frame_with_partial(20, true, Some("好的但是")),
-            BargeInAction::HardCancel
-        );
-        assert_eq!(ctrl.state(), PlaybackState::Idle);
-
-        // Also test direct real speech words like "等等" and "不对"
-        let mut ctrl2 = BargeInController::new(TurnConfig::default());
-        ctrl2.start_speaking();
-        assert_eq!(
-            ctrl2.on_frame_with_partial(20, true, Some("不对")),
-            BargeInAction::HardCancel
-        );
-        assert!(!should_swallow_backchannel_final("等等", true));
-        assert!(!should_swallow_backchannel_final("不对", true));
-    }
-
-    #[test]
-    fn backchannel_exceeding_max_window_still_escalates_to_hard_cancel() {
-        let mut ctrl = BargeInController::new(TurnConfig::default());
-        ctrl.start_speaking();
-
-        assert_eq!(
-            ctrl.on_frame_with_partial(20, true, Some("嗯")),
-            BargeInAction::SoftPause { fade_out_ms: 30 }
-        );
-        // 27 more frames of 20ms -> 20 + 540 = 560ms >= 550ms
-        let mut cancelled = false;
-        for _ in 0..27 {
-            if ctrl.on_frame_with_partial(20, true, Some("嗯嗯")) == BargeInAction::HardCancel {
-                cancelled = true;
-                break;
-            }
-        }
-        assert!(cancelled);
-        assert_eq!(ctrl.state(), PlaybackState::Idle);
-    }
-}
+#[path = "turn_tests.rs"]
+mod tests;

@@ -80,7 +80,7 @@ pub(crate) async fn run_room_session(
         req.conversation_id.clone(),
         req.user_jwt.clone(),
         req.voice_id.clone(),
-        serde_json::Map::new(),
+        req.models.clone(),
         req.system_prompt_override.clone(),
     );
 
@@ -99,6 +99,17 @@ pub(crate) async fn run_room_session(
         req.speed,
         initial_asr_mode,
     );
+    if !req.models.is_empty() {
+        init_state.models = req.models.clone();
+    }
+    if !req.kb_ids.is_empty() {
+        init_state.kb_ids = req
+            .kb_ids
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
     if let Some(ref mode) = req.call_mode {
         if !mode.trim().is_empty() {
             init_state.call_mode = mode.trim().to_string();

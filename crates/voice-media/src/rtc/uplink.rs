@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio_util::sync::CancellationToken;
 
 use crate::asr_pipeline::{AsrPipelineFactory, FinalUtterance};
-use crate::audio::OUTPUT_SAMPLE_RATE_HZ;
+use crate::audio::{compute_rms, OUTPUT_SAMPLE_RATE_HZ};
 use crate::llm_client::GatewayLlmClient;
 use crate::playback::PlaybackBuffer;
 use crate::rtc::room_session::touch_activity;
@@ -66,7 +66,12 @@ pub(crate) fn spawn_uplink_audio_pipeline(
             evt_tx,
         );
 
-        let mut barge_in = BargeInController::new(TurnConfig::default());
+        let turn_cfg = if is_pstn_session {
+            TurnConfig::for_pstn()
+        } else {
+            TurnConfig::default()
+        };
+        let mut barge_in = BargeInController::new(turn_cfg);
         let mut barge_episode = BargeInEpisode::default();
         let mut last_vad_emit = Instant::now();
         let mut prev_turn_active = false;
@@ -77,6 +82,13 @@ pub(crate) fn spawn_uplink_audio_pipeline(
         const INITIAL_TRACK_SETTLE_MS: u32 = 100;
         let mut ingested_ms: u32 = 0;
         let mut session_ready_emitted = false;
+        // Lightweight first-5s uplink audio diagnostics (distinguishes zero-PCM capture vs codec/VAD).
+        let mut diag_frames: u64 = 0;
+        let mut diag_nonzero_frames: u64 = 0;
+        let mut diag_peak_rms: f32 = 0.0;
+        let mut diag_vad_hits: u64 = 0;
+        let mut diag_logged_2s = false;
+        let mut diag_logged_5s = false;
 
         loop {
             tokio::select! {
@@ -171,6 +183,9 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                             if audio_gated {
                                 continue;
                             }
+                            if speaking {
+                                diag_vad_hits = diag_vad_hits.saturating_add(1);
+                            }
                             if speaking || final_utterance.is_some() {
                                 touch_activity(&last_activity);
                                 if speaking {
@@ -202,11 +217,14 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                             barge_episode.observe_partial(partial.as_deref());
                             let asr_token_confirmed = partial.is_some();
 
-                            match barge_in.on_frame_with_partial(
+                            let barge_action = barge_in.on_frame_with_rms(
                                 frame_ms,
                                 speaking,
+                                rms,
                                 partial.as_deref(),
-                            ) {
+                            );
+                            let mut discard_echo_final = false;
+                            match barge_action {
                                 BargeInAction::SoftPause { fade_out_ms } => {
                                     playback.soft_pause(fade_out_ms);
                                     let tid = active_turn_cancel
@@ -245,7 +263,7 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                     {
                                         "hard_cancel_real_speech"
                                     } else {
-                                        "hard_cancel_timeout"
+                                        "hard_cancel_high_energy"
                                     };
                                     barge_episode.finish_and_emit(
                                         &room_name,
@@ -267,6 +285,10 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                 }
                                 BargeInAction::ResumePlayback => {
                                     playback.resume();
+                                    discard_echo_final = true;
+                                    // Flush buffered speaker echo / non-speech burst from ASR pipeline
+                                    // so residual bleed never commits to SenseVoice as a fake user turn.
+                                    let _ = cmd_tx.try_send(AsrWorkerCmd::ResetPlaybackEcho);
                                     let tid = active_turn_cancel
                                         .lock()
                                         .ok()
@@ -295,7 +317,7 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                 BargeInAction::None => {}
                             }
 
-                            if !client_asr {
+                            if !client_asr && !discard_echo_final {
                                 if let Some((utt, metrics)) = final_utterance {
                                     emit_final_utterance(
                                         &room_name,
@@ -328,8 +350,32 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                         continue;
                     }
                     let frame_ms = ((pcm.len() as u64 * 1000) / 16_000).max(10) as u32;
-                    if ingested_ms < INITIAL_TRACK_SETTLE_MS {
-                        ingested_ms = ingested_ms.saturating_add(frame_ms);
+                    let prev_ingested_ms = ingested_ms;
+                    ingested_ms = ingested_ms.saturating_add(frame_ms);
+                    if !diag_logged_5s {
+                        diag_frames = diag_frames.saturating_add(1);
+                        let frame_rms = compute_rms(pcm);
+                        if frame_rms > 0.0 {
+                            diag_nonzero_frames = diag_nonzero_frames.saturating_add(1);
+                            if frame_rms > diag_peak_rms {
+                                diag_peak_rms = frame_rms;
+                            }
+                        }
+                        if !diag_logged_2s && ingested_ms >= 2_000 {
+                            diag_logged_2s = true;
+                            eprintln!(
+                                "[voice-media] room={} uplink_diag elapsed_ms={} frames={} nonzero={} peak_rms={:.4} vad_hits={}",
+                                room_name, ingested_ms, diag_frames, diag_nonzero_frames, diag_peak_rms, diag_vad_hits
+                            );
+                        } else if ingested_ms >= 5_000 {
+                            diag_logged_5s = true;
+                            eprintln!(
+                                "[voice-media] room={} uplink_diag elapsed_ms={} frames={} nonzero={} peak_rms={:.4} vad_hits={}",
+                                room_name, ingested_ms, diag_frames, diag_nonzero_frames, diag_peak_rms, diag_vad_hits
+                            );
+                        }
+                    }
+                    if prev_ingested_ms < INITIAL_TRACK_SETTLE_MS {
                         if ingested_ms >= INITIAL_TRACK_SETTLE_MS && !session_ready_emitted {
                             session_ready_emitted = true;
                             signaling
@@ -339,8 +385,8 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                                 })
                                 .await;
                             eprintln!(
-                                "[voice-media] room={} uplink settle complete ({}ms), SessionReady emitted",
-                                room_name, ingested_ms
+                                "[voice-media] room={} uplink settle complete ({}ms, frames={} nonzero={} peak_rms={:.4}), SessionReady emitted",
+                                room_name, ingested_ms, diag_frames, diag_nonzero_frames, diag_peak_rms
                             );
                         }
                         continue;
@@ -362,10 +408,12 @@ pub(crate) fn spawn_uplink_audio_pipeline(
                     if audio_gated {
                         continue;
                     }
+                    let playback_active = playback.is_speaking() || playback.is_soft_paused();
                     let _ = cmd_tx.try_send(AsrWorkerCmd::Frame {
                         pcm: pcm.to_vec(),
                         frame_ms,
                         client_asr,
+                        playback_active,
                     });
                 }
             }

@@ -26,10 +26,12 @@ export interface UseLiveKitVoiceCallOptions {
 
 const PLAYOUT_TAIL_MS = 350;
 const SESSION_READY_TIMEOUT_MS = 8000;
+const SESSION_START_RETRY_INTERVAL_MS = 1500;
 const DUCKING_VOLUME = 0.2;
 const FULL_VOLUME = 1.0;
 
 const MIC_CAPTURE_OPTIONS = {
+  channelCount: 1,
   echoCancellation: true,
   noiseSuppression: true,
   autoGainControl: true,
@@ -73,6 +75,7 @@ export function useLiveKitVoiceCall(
   const remoteAudioElRef = useRef<HTMLAudioElement | null>(null);
   const playoutTailTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionReadyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sessionStartRetryTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const muteChainRef = useRef<Promise<void>>(Promise.resolve());
   const startSeqRef = useRef(0);
   const mountedRef = useRef(true);
@@ -93,6 +96,10 @@ export function useLiveKitVoiceCall(
     if (sessionReadyTimerRef.current !== null) {
       clearTimeout(sessionReadyTimerRef.current);
       sessionReadyTimerRef.current = null;
+    }
+    if (sessionStartRetryTimerRef.current !== null) {
+      clearInterval(sessionStartRetryTimerRef.current);
+      sessionStartRetryTimerRef.current = null;
     }
   }, []);
 
@@ -528,9 +535,32 @@ export function useLiveKitVoiceCall(
         return { ok: false, message: '通话已取消' };
       }
 
-      // 等待服务端订阅上行音轨并下发 session_ready 再切入聆听态；超时则报错并挂断，绝不伪装已连接
+      // 建连开麦后主动发送 session_start 同步配置并触发服务端 session_ready，
+      // 防止首包 session_ready 在 DataChannel/ICE 切换瞬间丢失导致 8s 超时挂断。
+      const sessionStartPayload = {
+        type: 'session_start',
+        thread_id: params.threadId,
+        voice_id: params.voiceId ?? null,
+        system_model_id: params.systemModelId ?? null,
+        speed: params.speed,
+        kb_ids: params.kbIds,
+        models: modelsPayload,
+      };
+      sendDataJson(sessionStartPayload);
+
+      // 等待服务端订阅上行音轨并下发 session_ready 再切入聆听态；未就绪前按 1.5s 间隔重试握手
       if (!sessionReadyRef.current) {
         clearSessionReadyTimer();
+        sessionStartRetryTimerRef.current = setInterval(() => {
+          if (roomRef.current !== room || !mountedRef.current || sessionReadyRef.current) {
+            if (sessionStartRetryTimerRef.current !== null) {
+              clearInterval(sessionStartRetryTimerRef.current);
+              sessionStartRetryTimerRef.current = null;
+            }
+            return;
+          }
+          sendDataJson(sessionStartPayload);
+        }, SESSION_START_RETRY_INTERVAL_MS);
         sessionReadyTimerRef.current = setTimeout(() => {
           sessionReadyTimerRef.current = null;
           if (roomRef.current === room && mountedRef.current && !sessionReadyRef.current) {
@@ -558,6 +588,7 @@ export function useLiveKitVoiceCall(
     clearSessionReadyTimer,
     detachRemoteAudio,
     dispatch,
+    sendDataJson,
     stop,
     syncRemoteAudioVolume,
     threadSync,

@@ -31,6 +31,10 @@ pub struct JoinSessionRequest {
     #[serde(default)]
     pub asr_mode: String,
     #[serde(default)]
+    pub models: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    pub kb_ids: Vec<String>,
+    #[serde(default)]
     pub call_mode: Option<String>,
     #[serde(default)]
     pub target_audio_identity: Option<String>,

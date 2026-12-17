@@ -8,7 +8,7 @@ use crate::asr_pipeline::{AsrPipelineFactory, FinalUtterance};
 use crate::audio::compute_rms;
 use crate::rtc_control::UtteranceMetrics;
 use crate::timeline::{emit_timeline_jsonl, now_unix_ms, BargeInTimelineRecord};
-use crate::turn::is_backchannel_text;
+use crate::turn::{is_backchannel_text, DEFAULT_ECHO_RMS_FLOOR, DEFAULT_PSTN_ECHO_RMS_FLOOR};
 use crate::turn_detector::{
     map_turn_prob_to_silence_decision, TurnPrediction, TurnSilenceDecision,
     MAX_TURN_AUDIO_SAMPLES_16K,
@@ -19,7 +19,10 @@ pub(crate) enum AsrWorkerCmd {
         pcm: Vec<i16>,
         frame_ms: u32,
         client_asr: bool,
+        playback_active: bool,
     },
+    /// Discards buffered speaker echo / non-speech burst after a false-alarm SoftPause resumes.
+    ResetPlaybackEcho,
     Flush {
         client_asr: bool,
     },
@@ -168,6 +171,11 @@ pub(crate) fn spawn_asr_worker_thread(
             neural_turn_configured,
         );
 
+        let echo_rms_floor = if is_pstn_session {
+            DEFAULT_PSTN_ECHO_RMS_FLOOR
+        } else {
+            DEFAULT_ECHO_RMS_FLOOR
+        };
         let mut turn_gen: u64 = 1;
         let mut turn_check_fired = false;
         let mut last_turn_prob: f32 = 0.0;
@@ -179,8 +187,39 @@ pub(crate) fn spawn_asr_worker_thread(
                     pcm,
                     frame_ms,
                     client_asr,
+                    playback_active,
                 } => {
                     let rms = compute_rms(&pcm);
+                    let existing_partial = pipeline.current_partial().trim();
+                    let has_real_speech_partial =
+                        !existing_partial.is_empty() && !is_backchannel_text(existing_partial);
+                    // Suppress low-energy speaker bleed during active assistant playback before it
+                    // enters Silero VAD / utterance_pcm. Once speech has already started
+                    // (`pipeline.in_speech()`), keep feeding frames so brief 20-60ms syllable
+                    // dips are not truncated mid-word.
+                    if playback_active
+                        && !client_asr
+                        && rms < echo_rms_floor
+                        && !pipeline.in_speech()
+                        && !has_real_speech_partial
+                    {
+                        if evt_tx
+                            .blocking_send(AsrWorkerEvent::FrameProcessed {
+                                speaking: false,
+                                turn_active: false,
+                                rms,
+                                frame_ms,
+                                partial: None,
+                                last_turn_prob,
+                                final_utterance: None,
+                                client_asr,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
                     let pipe_res = pipeline.push_frame(&pcm, frame_ms);
                     let speaking = pipe_res.is_speech;
                     // Keep the latest streaming partial visible across frames while in_speech
@@ -252,6 +291,14 @@ pub(crate) fn spawn_asr_worker_thread(
                     {
                         break;
                     }
+                }
+                AsrWorkerCmd::ResetPlaybackEcho => {
+                    turn_gen = turn_gen.wrapping_add(1);
+                    turn_check_fired = false;
+                    last_turn_prob = 0.0;
+                    last_turn_pred = None;
+                    pipeline.reset();
+                    pipeline.set_silence_ceiling_ms(520);
                 }
                 AsrWorkerCmd::Flush { client_asr } => {
                     turn_gen = turn_gen.wrapping_add(1);
