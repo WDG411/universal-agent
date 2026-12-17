@@ -1,7 +1,7 @@
 # 08 · Android 应用更新发布模块设计文档
 
-> **文档状态**：生产落地版（2026-12-16）  
-> **对照依据**：历史源码 `f5a4fd9`（`backend/app/modules/app_updates/{router,service}.py`）、数据库基线 `deploy/migrations/001_schema.sql`（`system.app_releases`）、现役 Rust 实现（`crates/gateway-server/src/{domains/updates/*,server/router.rs,infra/streams.rs}`）
+> **文档状态**：生产落地版（2026-12-17）  
+> **对照依据**：数据库基线 `deploy/migrations/001_schema.sql`（`system.app_releases`）、现役 Rust 实现（`crates/gateway-server/src/{domains/updates/*,server/router.rs,infra/streams.rs}`）与 Android 更新器（`core/update/{AppUpdater,AppUpdateCoordinator}.kt`）
 
 ---
 

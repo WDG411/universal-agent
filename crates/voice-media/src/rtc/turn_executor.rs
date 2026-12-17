@@ -20,10 +20,12 @@ use crate::playback::PlaybackBuffer;
 use crate::pstn_policy::{merge_whisper_hints_into_prompt, resolve_end_call_reason};
 use crate::rtc::registry::VoiceEngine;
 use crate::rtc::room_session::touch_activity;
+use crate::rtc::turn_tts::{
+    drain_playback_until_done, spawn_tts_synthesis_task, TtsTaskPipeline,
+};
 use crate::rtc::SignalingBus;
 use crate::rtc_control::{MutableSessionState, TurnTrigger};
 use crate::signaling::{ClientControlCommand, SignalingPayload};
-use crate::tts_client::{clean_text_for_tts, resolve_voice_route, TtsVoiceRoute};
 
 /// Dependencies bundled for `spawn_turn_executor`.
 pub(crate) struct TurnExecutorDeps {
@@ -271,15 +273,6 @@ pub(crate) fn spawn_turn_executor(deps: TurnExecutorDeps) -> tokio::task::JoinHa
     })
 }
 
-async fn drain_playback_until_done(playback: &PlaybackBuffer, cancel: &CancellationToken) {
-    while !cancel.is_cancelled() && playback.pending_samples() > 0 {
-        tokio::select! {
-            _ = cancel.cancelled() => break,
-            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
-        }
-    }
-}
-
 /// First valid user turn pure greeting fast-path: strictly disabled in PSTN outbound/inbound
 /// mode so callee greetings like "喂？你好" always go through the PSTN task prompt.
 async fn try_greeting_fast_path(
@@ -354,110 +347,6 @@ async fn try_greeting_fast_path(
     true
 }
 
-struct TtsTaskPipeline {
-    clause_tx: Option<mpsc::Sender<String>>,
-    bistream_tx: Option<mpsc::Sender<String>>,
-    tts_cancel: CancellationToken,
-    tts_task: tokio::task::JoinHandle<()>,
-}
-
-fn spawn_tts_synthesis_task(
-    engine: &VoiceEngine,
-    req: &VoiceTurnRequest,
-    turn_start: Instant,
-    first_audio_ms: Arc<AtomicU64>,
-) -> TtsTaskPipeline {
-    let is_local_bistream = matches!(
-        resolve_voice_route(&req.voice_id),
-        TtsVoiceRoute::CosyVoice2 { .. }
-    );
-
-    let (clause_tx, clause_rx) = if is_local_bistream {
-        (None, None)
-    } else {
-        let (tx, rx) = mpsc::channel::<String>(32);
-        (Some(tx), Some(rx))
-    };
-    let (bistream_tx, bistream_rx) = if is_local_bistream {
-        let (tx, rx) = mpsc::channel::<String>(128);
-        (Some(tx), Some(rx))
-    } else {
-        (None, None)
-    };
-
-    let tts_client = engine.tts_client.clone();
-    let tts_voice = req.voice_id.clone();
-    let speed = req.speed;
-    let tts_playback = req.playback.clone();
-    let tts_cancel = req.cancel.child_token();
-    let tts_cancel_task = tts_cancel.clone();
-    let tts_turn_id = req.turn_id.clone();
-
-    let tts_task = tokio::spawn(async move {
-        if let Some(text_rx) = bistream_rx {
-            if let Err(err) = tts_client
-                .stream_bistream(
-                    &tts_voice,
-                    speed,
-                    text_rx,
-                    tts_playback.as_ref(),
-                    &tts_cancel_task,
-                    turn_start,
-                    &first_audio_ms,
-                )
-                .await
-            {
-                if !tts_cancel_task.is_cancelled() {
-                    eprintln!(
-                        "[voice-media] turn={} local bistream tts failed: {}",
-                        tts_turn_id, err
-                    );
-                }
-            }
-            return;
-        }
-        let Some(mut clause_rx) = clause_rx else {
-            return;
-        };
-        while let Some(clause) = tokio::select! {
-            _ = tts_cancel_task.cancelled() => None,
-            c = clause_rx.recv() => c,
-        } {
-            let spoken = clean_text_for_tts(&clause);
-            if spoken.is_empty() {
-                continue;
-            }
-            if let Err(err) = tts_client
-                .stream_clause(
-                    &tts_voice,
-                    speed,
-                    &spoken,
-                    tts_playback.as_ref(),
-                    &tts_cancel_task,
-                    turn_start,
-                    &first_audio_ms,
-                )
-                .await
-            {
-                if !tts_cancel_task.is_cancelled() {
-                    eprintln!(
-                        "[voice-media] turn={} tts clause failed: {}",
-                        tts_turn_id, err
-                    );
-                }
-                break;
-            }
-        }
-    });
-
-    TtsTaskPipeline {
-        clause_tx,
-        bistream_tx,
-        tts_cancel,
-        tts_task,
-    }
-}
-
 async fn execute_direct_opening(
     engine: &VoiceEngine,
     req: &VoiceTurnRequest,
@@ -471,7 +360,16 @@ async fn execute_direct_opening(
         bistream_tx,
         tts_cancel: _,
         tts_task,
-    } = spawn_tts_synthesis_task(engine, req, turn_start, first_audio_ms.clone());
+    } = spawn_tts_synthesis_task(
+        engine,
+        &req.voice_id,
+        req.speed,
+        &req.turn_id,
+        req.playback.clone(),
+        &req.cancel,
+        turn_start,
+        first_audio_ms.clone(),
+    );
 
     if let Some(ref tx) = bistream_tx {
         let _ = tx.send(opening_text.to_string()).await;
@@ -572,7 +470,16 @@ async fn execute_voice_turn(engine: &VoiceEngine, req: VoiceTurnRequest) -> Resu
         bistream_tx,
         tts_cancel,
         tts_task,
-    } = spawn_tts_synthesis_task(engine, &req, turn_start, first_audio_ms.clone());
+    } = spawn_tts_synthesis_task(
+        engine,
+        &req.voice_id,
+        req.speed,
+        &req.turn_id,
+        req.playback.clone(),
+        &req.cancel,
+        turn_start,
+        first_audio_ms.clone(),
+    );
 
     let (tag_tx, mut tag_rx) = mpsc::unbounded_channel::<PstnControlTag>();
     let end_call_reason: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));

@@ -1,7 +1,7 @@
 # 09 · 基础设施与可靠性模块设计文档
 
-> **文档状态**：生产落地版（2026-12-16）  
-> **对照依据**：历史源码 `f5a4fd9`（`backend/app/infra/{database,redis,pg_listener,idempotency,garbage_collector,maintenance,object_storage,milvus}.py`、`backend/app/infra/mq/*`）、数据库基线 `deploy/migrations/001_schema.sql`、部署契约 `docs/deploy-contract.md`、`deploy/docker-compose.yml`、现役 Rust 实现（`crates/gateway-server/src/{infra/*,core/*,server/*,lib.rs}`）
+> **文档状态**：生产落地版（2026-12-17）  
+> **对照依据**：数据库基线 `deploy/migrations/001_schema.sql`、部署契约 `docs/deploy-contract.md`、`deploy/docker-compose.yml`、现役 Rust 实现（`crates/gateway-server/src/{infra/*,core/*,server/*,lib.rs}`）
 
 ---
 

@@ -6,10 +6,12 @@
 //! - `room_session`: LiveKit room lifecycle, idle-deadline tracking, uplink track lifecycle
 //! - `uplink`: 16kHz uplink audio ingestion (`Silero VAD v5` + ASR + two-stage Barge-In)
 //! - `turn_executor`: strictly serialized assistant turns (`GatewayLlmClient` -> `TtsClient`)
+//! - `turn_tts`: TTS streaming synthesis task & playout drain helpers
 
 pub mod registry;
 pub mod room_session;
 pub mod turn_executor;
+mod turn_tts;
 pub mod uplink;
 
 use std::sync::atomic::{AtomicU64, Ordering};

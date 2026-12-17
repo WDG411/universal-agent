@@ -1,7 +1,7 @@
 # 07 · 管理员控制台与系统运维模块设计文档
 
-> **文档状态**：生产落地版（2026-12-16）  
-> **对照依据**：历史源码 `f5a4fd9`（`backend/app/modules/console/*`、`frontend/src/features/console/*`、`frontend/src/features/diagnostics/*`）、数据库基线 `deploy/migrations/001_schema.sql`、现役 Rust/React/Android 实现（`crates/gateway-server/src/domains/console/*`、`frontend/src/features/console/*`、`agent-react-android/.../ui/console/*`）
+> **文档状态**：生产落地版（2026-12-17）  
+> **对照依据**：数据库基线 `deploy/migrations/001_schema.sql`、现役 Rust/React/Android 实现（`crates/gateway-server/src/domains/console/*`、`frontend/src/features/console/*`、`agent-react-android/.../ui/console/*`）
 
 ---
 
