@@ -49,11 +49,11 @@ flowchart TB
     subgraph Clients["客户端层"]
         Web["React 19 Web 浏览器<br/>https://agent.wdg.ccwu.cc"]
         Android["Android 客户端<br/>Kotlin / Compose / LiveKit"]
-        Relay["VPS-B WireGuard 中继<br/>10.77.44.1 -> 10.77.44.3:19000"]
+        CFWorker["Cloudflare Worker 统一 Webhook 网关<br/>ci-hook.wdg.ccwu.cc -> IPv6 :443"]
     end
 
     subgraph HostSys["Dell G15 宿主机 · systemd (system)"]
-        Caddy["caddy.service<br/>:443 HTTPS (Cloudflare DNS-01)<br/>10.77.44.3:19000 内网 Webhook"]
+        Caddy["caddy.service<br/>:443 HTTPS/QUIC (Cloudflare DNS-01)<br/>受保护 /internal/* 与业务反代"]
         StaticWeb["静态产物目录<br/>/srv/agent-react-web<br/>(/assets/*, /voice/*, index.html)"]
     end
 
@@ -85,7 +85,7 @@ flowchart TB
     Web -->|"WSS /livekit/*"| Caddy
     Web -->|"HTTPS /*"| Caddy
     Android -->|"HTTPS /api/*, WSS /livekit/*"| Caddy
-    Relay -->|"HTTP /api/app/android-release/webhook<br/>/internal/deploy · /internal/ops-deploy"| Caddy
+    CFWorker -->|"HTTPS /api/app/android-release/webhook<br/>/internal/deploy · /internal/ops-deploy"| Caddy
 
     Caddy -->|"静态直出"| StaticWeb
     Caddy -->|"反代 /api/*, /health*"| Gateway
@@ -113,11 +113,11 @@ flowchart TB
 
 ### 2.2 Dell G15 节点进程、端口与托管边界清单
 
-所有后端与中间件端口均严格绑定 `127.0.0.1` 回环地址（仅 Caddy `:443` 面向公网，`:19000` 仅绑定 WireGuard 内网 `10.77.44.3` 且限制来源 `10.77.44.1`）：
+所有后端与中间件端口均严格绑定 `127.0.0.1` 回环地址（仅 Caddy `:443` 面向公网，`/internal/{deploy,ops-deploy}` 需校验 `X-Deploy-Relay-Token` 且限体 `16KB`，其余 `/internal/*` 返回 `404`）：
 
 | 服务 / 进程 | 监听地址与端口 | 托管方式 | 说明与边界 |
 | :--- | :--- | :--- | :--- |
-| **Caddy** | `:443`（公网 HTTPS）<br/>`10.77.44.3:19000`（WireGuard 内网） | 宿主机 `systemd (system)`：`caddy.service` | 唯一公网 TLS 入口；直出 `/srv/agent-react-web`；反代 `/api/*` 与 `/health*` 至 `:18000`、`/livekit/*` 至 `:7880`；内网 `:19000` 转发 Android Webhook 至 `:18000` 及部署 Hook 至 `:19100`/`:19101`。 |
+| **Caddy** | `:443`（公网 HTTPS + UDP QUIC） | 宿主机 `systemd (system)`：`caddy.service` | 唯一公网 TLS 入口（不监听 `80`）；直出 `/srv/agent-react-web`；反代 `/api/*` 与 `/health*` 至 `:18000`、`/livekit/*` 至 `:7880`；验头反代 `/internal/{deploy,ops-deploy}` 至 `:19100`/`:19101`。 |
 | **gateway-server** | `127.0.0.1:18000` | 宿主机 `systemd (--user)`：`agent-react-gateway.service` | Rust 控制面网关、SSE 推送、Outbox Relay 与后台 MQ Worker；启动前执行 `--check-config`，`MemoryMax=1536M`，不绑定 `voice-media`。 |
 | **voice-media** | `127.0.0.1:18201` | 宿主机 `systemd (--user)`：`agent-react-voice-media.service` | Rust 实时语音媒体引擎（LiveKit WebRTC / Silero VAD v5 / 后台流式 Paraformer / SenseVoiceSmall / 两阶段打断 / 持久 HTTP/2 直连 LLM / PSTN 外呼门控）；启动前执行 `--check`，`MemoryMax=3G`，依赖 `livekit`、`turn-detector` 与 `cosyvoice-tts`。 |
 | **pstn-bridge** | `127.0.0.1:18203` | 宿主机 `systemd (--user)`：`agent-react-pstn-bridge.service` | Rust PSTN 代打电话三方房间桥接网关（BlueZ HFP-HF / Mock 驱动、WebRTC AEC3/NS/HPF/AGC 与重采样、未接通静音门控、接通后 16kHz 单声道录音旁路）；启动前执行 `--check`，`MemoryMax=256M`。 |
