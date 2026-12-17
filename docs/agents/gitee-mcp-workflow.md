@@ -53,19 +53,15 @@ python3 scripts/gitee_mcp.py pr-ship --branch feat/xxx --stage-all -m "feat(andr
 python3 scripts/gitee_mcp.py pr-ship --spec-file /tmp/ship.json --dry-run
 ```
 
-## 4. `main` 合并与 Webhook 部署指令协议（v1）
+## 4. `android` 主分支合并与 CI 自动发版协议
 
-向 `main` 合并时，`pr-ship` 会自动把经过校验的 `[deploy: ...]` 标签写入最终落在 `main` 上的合并提交标题（且 v1 固定使用 `--merge-method merge`，防止 `squash`/`rebase` 改写提交消息）。
+本仓主分支为 **`android`**，不使用服务端的 `[deploy: ...]` 提交标签；合入 `android` 后由 `.github/workflows/android-build.yml` 自动完成云端固定签名打包与预发布：
 
-- **允许动作白名单**：
-  - `skip`：仅同步 Git 对象并记录已处理的 SHA，不重启线上业务服务（用于纯文档、脚本或联调）。
-  - `auto`（默认）：由部署端按「最近一次成功部署版本 → 目标 SHA」的文件 diff 自动推导动作。
-  - `migrate`、`frontend`、`backend`：按需显式指定单步或多步（逗号分隔，如 `"deploy": "frontend, backend"`）。
-  - `seed`：显式执行私有基线种子（`auto` 与 `all` 均不包含它）。
-  - `all`：等价于 `migrate, frontend, backend`（不包含 `seed`）。
-- **合并前强校验**：
-  - `auto` 和 `skip` 只能单独使用，不可与其他动作混写。
-  - 拒绝未知动作、空动作，以及在 `--title` 中手动重复书写 `[deploy: ...]`。
+- **标准合并与发版链路**：
+  - 优先使用仓库内置的统一 CLI `python3 scripts/androidctl.py ship`（或 `scripts/gitee_mcp.py pr-ship --base android --push --sync-base`）合并至 `android`。
+  - 推送至 Gitee `origin/android`（或直接推送 GitHub `android`）后，触发 GitHub Actions `android-build.yml`：`sync-from-gitee` 同步分支 → 执行 `./gradlew testDebugUnitTest` 与固定签名 `:app:assembleRelease` → 发布至 `android-dev` Pre-release 并回调服务端更新版本信息。
+- **CI 查询与线上版本检查**：
+  - 使用 `python3 scripts/androidctl.py ci-status` / `ci-log` / `ci-wait` / `ci-rerun` 跟踪构建，使用 `python3 scripts/androidctl.py ota-check` 校验线上 `/api/app/android-release/latest`。
 
 ## 5. 零弹窗与安全红线
 

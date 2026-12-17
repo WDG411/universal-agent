@@ -1,7 +1,7 @@
 # 单一领域文档布局
 
-探索代码前，读取仓库根目录的 `GLOSSARY.md`，并查阅 `docs/adr/` 中与当前任务相关的架构决策记录。文档尚未建立时，可以继续探索。术语或架构决策确定后，由 `domain-modeling` 按需记录。
+探索代码前，优先查阅本仓的 [`AGENTS.md`](../../AGENTS.md) 与 [`android/README.md`](../../android/README.md)；涉及服务端接口、实时语音协议或 PSTN 代打电话设计时，以 `agent-react` 主仓的 `docs/architecture.md`、`docs/voice/*` 为唯一真相源。
 
-在工单、设计、诊断和测试命名中沿用词汇表里的领域术语。遇到词汇表未覆盖的概念时，先核对项目已有用语，再将确实缺少的术语留给 `domain-modeling` 讨论。
+在工单、设计、诊断和测试命名中沿用上述文档与代码中的既有领域术语（如 `CallSessionFsm`、`VoiceTurnGate`、`PstnSetupDraft`、`AppMessageHost`、`FlFormSheet`、`FlConfirmDialog`）。
 
-如果拟议变更与现有 ADR 有冲突，明确指出对应的 ADR 和重新讨论的理由。
+如果拟议变更与现有架构约束（例如单向依赖 `ui -> (data/repository, voice) -> core`、服务端权威 `VadState`、同机蓝牙 `NoAudioHandler` 防抢占）存在冲突，须在方案中明确指出并说明理由。

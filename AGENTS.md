@@ -34,7 +34,7 @@ android/app/src/main/java/com/agentreact/android/
 
 ## 2. 本地校验与云端优先构建
 
-在 `android/` 目录下执行（建议将重型 Release 打包交给 GitHub Actions CI，本地按需执行单测与 Kotlin 编译校验）：
+在 `android/` 目录下执行（建议将重型 Release 打包交给 GitHub Actions CI，本地按需执行单测与 Kotlin 编译校验；也可直接使用仓库内置统一 CLI `python3 scripts/androidctl.py {status,test,verify,ship,ci-status,ci-log,ci-wait,ci-rerun,ota-check}`）：
 
 ```bash
 ./gradlew testDebugUnitTest --stacktrace

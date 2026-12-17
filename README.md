@@ -47,6 +47,16 @@
 ./gradlew :app:assembleRelease --stacktrace
 ```
 
+仓库根目录亦内置统一命令行工具 `scripts/androidctl.py`，覆盖日常校验、发版与 CI 跟踪：
+
+```bash
+python3 scripts/androidctl.py status     # 查看分支、状态与最近提交
+python3 scripts/androidctl.py verify     # 执行单测 + Debug 构建校验
+python3 scripts/androidctl.py ship       # 预检后提 PR 合并至 android 并同步 GitHub
+python3 scripts/androidctl.py ci-status  # 查询 GitHub Actions 构建状态（另支持 ci-log / ci-wait / ci-rerun）
+python3 scripts/androidctl.py ota-check  # 检查线上 /api/app/android-release/latest 版本
+```
+
 ## CI 与发版流水线
 
 - **PR 门禁（`.github/workflows/android-build.yml`）**：自动运行 `./gradlew testDebugUnitTest` 与 `:app:assembleDebug`。
