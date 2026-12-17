@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - feat/pstn-call
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -279,34 +278,26 @@ jobs:
           cat agent-react-rust-linux-x86_64.tar.gz.sha256 agent-react-web-dist.tar.gz.sha256 > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Publish GitHub Release (main -> server-latest, feature -> server-pstn-dev)
+      - name: Publish server-latest GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET_BRANCH: ${{ needs.sync-from-gitee.outputs.branch || github.ref_name }}
           TARGET_SHA: ${{ needs.sync-from-gitee.outputs.commit_sha || github.sha }}
         run: |
+          TAG="server-latest"
           REPO="${GITHUB_REPOSITORY}"
           SHORT_SHA="${TARGET_SHA::7}"
-          if [ "${TARGET_BRANCH}" = "main" ]; then
-            TAG="server-latest"
-            TITLE="Server & Web Build (${SHORT_SHA})"
-            PRERELEASE_FLAG=""
-          else
-            TAG="server-pstn-dev"
-            TITLE="PSTN Dev Server & Web Build [${TARGET_BRANCH}] (${SHORT_SHA})"
-            PRERELEASE_FLAG="--prerelease"
-          fi
-          NOTES="Cloud-built release from branch \`${TARGET_BRANCH}\` commit \`${TARGET_SHA}\` (run #${GITHUB_RUN_NUMBER})."
+          TITLE="Server & Web Build (${SHORT_SHA})"
+          NOTES="Cloud-built release from commit \`${TARGET_SHA}\` (run #${GITHUB_RUN_NUMBER})."
           if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
             gh api -X PATCH "repos/${REPO}/git/refs/tags/${TAG}" -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
-            gh release edit "${TAG}" --repo "${REPO}" ${PRERELEASE_FLAG} --title "${TITLE}" --notes "${NOTES}" --target "${GITHUB_REF_NAME}"
+            gh release edit "${TAG}" --repo "${REPO}" --title "${TITLE}" --notes "${NOTES}" --target "${GITHUB_REF_NAME}"
             gh release upload "${TAG}" --repo "${REPO}" \
               release-assets/agent-react-rust-linux-x86_64.tar.gz \
               release-assets/agent-react-web-dist.tar.gz \
               release-assets/SHA256SUMS \
               --clobber
           else
-            gh release create "${TAG}" --repo "${REPO}" ${PRERELEASE_FLAG} \
+            gh release create "${TAG}" --repo "${REPO}" \
               release-assets/agent-react-rust-linux-x86_64.tar.gz \
               release-assets/agent-react-web-dist.tar.gz \
               release-assets/SHA256SUMS \

@@ -14,7 +14,7 @@
    - **HFP-HF 直连架构**：`pstn-bridge` 直接通过 D-Bus 向 `org.bluez.ProfileManager1` 注册 HFP-HF（UUID `0000111e-0000-1000-8000-00805f9b34fb`）及可选配对 `org.bluez.Agent1`，直接持有 `RFCOMM` AT 控制套接字与内核 `AF_BLUETOOTH / SOCK_SEQPACKET / BTPROTO_SCO`（`BT_DEFER_SETUP` 动态协商 **16kHz mSBC 宽带语音** `BT_VOICE_TRANSPARENT` + BlueZ `libsbc` + `spandsp` PLC 丢包隐藏，并自动回退 **8kHz CVSD** `BT_VOICE_CVSD_16BIT`），零桌面音频守护进程依赖。
 2. **业务与发版安全红线**：
    - 所有新增源码单文件严格 `<= 650` 行；数据库零物理外键；网关与运维侧**零后台定时轮询探活**（按需查询 `/api/pstn/status` + DataChannel 实时状态推送）。
-   - 非 `main` 分支云端构建强制发布至独立 Pre-release Tag `server-pstn-dev`，严禁覆写 `server-latest`；宿主机保留 `$HOME/agent-react-deploy/restore-main-baseline.sh`（原子恢复 `rust-current`、`rust-runtime.env` 与 `/srv/agent-react-web`）。
+   - 主干 `main` 云端构建统一由 `.github/workflows/server-release.yml` 打包 `gateway-server` / `voice-media` / `pstn-bridge` 与前端产物并发布至 `server-latest`，宿主机由 `deploy-from-release.sh` 校验并原子切换（校验失败自动回滚）。
    - Android 客户端对 `/api/pstn/status` 返回 `404` 执行静默特性降级，确保后端切回 `main` 基线时客户端常规聊天与语音通话 100% 正常。
 
 ---
