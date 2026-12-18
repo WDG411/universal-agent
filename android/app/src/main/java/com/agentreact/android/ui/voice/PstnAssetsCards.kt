@@ -80,6 +80,27 @@ private val BUILTIN_TEMPLATES = listOf(
     ),
 )
 
+internal fun buildContactProfileSummaryParts(contact: PstnContact?): List<String> =
+    contact?.let { c ->
+        buildList {
+            if (c.nickname.isNotBlank()) add("称呼：${c.nickname}")
+            if (c.relationship.isNotBlank()) add(c.relationship)
+            if (c.profileBackground.isNotBlank()) add(c.profileBackground)
+            if (c.communicationTips.isNotBlank()) add(c.communicationTips)
+            if (c.notes.isNotBlank()) add(c.notes)
+        }
+    }.orEmpty()
+
+internal fun formatContactProfileSummary(contact: PstnContact?): String {
+    if (contact == null) return "未建立对方信息档案 · 点击补充称呼、背景、常去地点与沟通风格"
+    val parts = buildContactProfileSummaryParts(contact)
+    return if (parts.isNotEmpty()) {
+        parts.joinToString(" · ")
+    } else {
+        "已呼叫 ${contact.callCount} 次 · 点击补充对方信息档案"
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PstnQuickTemplatesSection(
@@ -248,20 +269,7 @@ internal fun PstnContactNoteCard(
         mutableStateOf(matched?.notes.orEmpty())
     }
 
-    val summaryParts = remember(matched) {
-        buildList {
-            if (!matched?.nickname.isNullOrBlank()) add("称呼：${matched?.nickname}")
-            if (!matched?.relationship.isNullOrBlank()) add(matched!!.relationship)
-            if (!matched?.profileBackground.isNullOrBlank()) add(matched!!.profileBackground)
-            if (!matched?.communicationTips.isNullOrBlank()) add(matched!!.communicationTips)
-            if (!matched?.notes.isNullOrBlank()) add(matched!!.notes)
-        }
-    }
-    val summary = when {
-        matched == null -> "未建立对方信息档案 · 点击补充称呼、背景、常去地点与沟通风格"
-        summaryParts.isNotEmpty() -> summaryParts.joinToString(" · ")
-        else -> "已呼叫 ${matched.callCount} 次 · 点击补充对方信息档案"
-    }
+    val summary = remember(matched) { formatContactProfileSummary(matched) }
 
     Surface(
         shape = FlInnerShape,

@@ -36,10 +36,22 @@ data class VoiceConfigReconcileResult(
  */
 class VoiceConfigRepository(
     private val transport: AuthorizedHttpTransport,
-    private val prefsStore: PreferencesStore,
+    private val persistAsrId: suspend (String) -> Unit,
     private val currentPrefsProvider: () -> AppPreferences,
     private val onLivePrefsUpdated: ((AppPreferences) -> AppPreferences) -> Unit,
 ) {
+    constructor(
+        transport: AuthorizedHttpTransport,
+        prefsStore: PreferencesStore,
+        currentPrefsProvider: () -> AppPreferences,
+        onLivePrefsUpdated: ((AppPreferences) -> AppPreferences) -> Unit,
+    ) : this(
+        transport = transport,
+        persistAsrId = { asrId -> prefsStore.updateVoiceSelection(asrId = asrId) },
+        currentPrefsProvider = currentPrefsProvider,
+        onLivePrefsUpdated = onLivePrefsUpdated,
+    )
+
     suspend fun fetchVoiceConfig(): VoiceConfiguration =
         transport.getJson("/voice/config")
 
@@ -50,7 +62,7 @@ class VoiceConfigRepository(
             onLivePrefsUpdated { current ->
                 current.copy(selectedAsrId = validation.reconciledAsrId)
             }
-            prefsStore.updateVoiceSelection(asrId = validation.reconciledAsrId)
+            persistAsrId(validation.reconciledAsrId)
         }
         return VoiceConfigReconcileResult(
             config = config,
@@ -96,7 +108,7 @@ class VoiceConfigRepository(
     }
 
     suspend fun deleteVoice(voiceId: String): OkResponse =
-        transport.postJson("/voice/delete", DeleteVoiceRequest(voiceId = voiceId))
+        transport.postJson("/voice/delete", DeleteVoiceRequest(voiceId = voiceId.trim()))
 
     companion object {
         /**

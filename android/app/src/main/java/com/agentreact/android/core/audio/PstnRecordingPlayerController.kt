@@ -292,7 +292,10 @@ class PstnRecordingPlayerController(
                     synchronized(lock) { releaseLocked() }
                     if (playGen.get() != gen) return@withContext -1L
                     var created: MediaPlayer? = null
-                    try {
+                    executePrepareWithCleanup(
+                        onReleasePlayer = { created?.release() },
+                        onDeleteCorruptCache = { audioFile.delete() },
+                    ) {
                         val mp = MediaPlayer().also { created = it }.apply {
                             setAudioAttributes(
                                 AudioAttributes.Builder()
@@ -356,10 +359,6 @@ class PstnRecordingPlayerController(
                         } else {
                             dur
                         }
-                    } catch (err: Throwable) {
-                        runCatching { created?.release() }
-                        runCatching { audioFile.delete() }
-                        throw err
                     }
                 }
                 if (durationMs < 0L || playGen.get() != gen) return@launch
@@ -473,6 +472,21 @@ class PstnRecordingPlayerController(
 }
 
 val LocalPstnPlayback = staticCompositionLocalOf<PstnRecordingPlayerController?> { null }
+
+internal inline fun <T> executePrepareWithCleanup(
+    onReleasePlayer: () -> Unit,
+    onDeleteCorruptCache: () -> Unit,
+    block: () -> T,
+): T = try {
+    block()
+} catch (err: CancellationException) {
+    runCatching { onReleasePlayer() }
+    throw err
+} catch (err: Throwable) {
+    runCatching { onReleasePlayer() }
+    runCatching { onDeleteCorruptCache() }
+    throw err
+}
 
 fun formatRecordingClock(ms: Long): String {
     val totalSecs = (ms / 1000L).coerceAtLeast(0L)
