@@ -162,6 +162,14 @@ pub(crate) async fn maybe_expand_retrieval_query(
     } else {
         format!("{base}/v1/chat/completions")
     };
+    let Some(expansion_prompt) = crate::domains::console::http::resolve_system_prompt_value(
+        Some(pg),
+        &["query_expansion"],
+    )
+    .await
+    else {
+        return trimmed.to_string();
+    };
     let body = serde_json::json!({
         "model": model,
         "temperature": 0.2,
@@ -169,7 +177,7 @@ pub(crate) async fn maybe_expand_retrieval_query(
         "messages": [
             {
                 "role": "system",
-                "content": "你是知识库检索查询扩展器。针对用户问题补充 3~6 个高度相关的同义词、专业术语或检索关键词，用空格分隔，只输出扩展词，不要解释或换行。"
+                "content": expansion_prompt
             },
             { "role": "user", "content": trimmed }
         ]

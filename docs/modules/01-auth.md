@@ -1,6 +1,6 @@
 # 01 认证与身份模块（Auth & Identity）设计文档
 
-> **文档版本**：2026-12-16（已全量落地 PostgreSQL + Redis + RBAC 生产实现）  
+> **文档版本**：2026-12-18（已全量落地 PostgreSQL + Redis + RBAC 生产实现）  
 > **基线对照**：历史基线 `f5a4fd9` × 数据库基线 `deploy/migrations/001_schema.sql` × 当前实现 `crates/gateway-server/src/{domains/auth/*,core/config.rs,core/crypto/*,server/router.rs,lib.rs}` & `frontend/src/features/auth/`
 
 ---
@@ -11,7 +11,7 @@
 认证与身份模块负责全站用户账户生命周期、可撤销双令牌会话（Access JWT + Refresh Token）、细粒度 RBAC 权限裁决、注册邮箱验证码与防刷限流，以及 SEC-01 可逆认证加密密码存储。
 
 - **账户注册与登录**：支持用户名/邮箱登录、注册开关校验（`system.settings.registration_enabled`）、注册前实时查重、6 位邮箱验证码校验与原子冷却锁、恒定时间口令校验与防账号枚举（dummy timing guard）。
-- **可撤销会话与令牌轮换**：基于 `identity.sessions` + `identity.refresh_tokens` 实现设备级会话追踪、Refresh Token 单次消费轮换、重放检测（`REFRESH_REUSED` 整家族吊销）、主动登出与管理员强制下线。
+- **可撤销会话与令牌轮换**：基于 `identity.sessions` + `identity.refresh_tokens` 与 Redis `SessionStore` 实现设备级会话追踪（`session_id` 注入 `OsRng` 64-bit 随机熵防重启碰撞）、Refresh Token 单次消费轮换、重放检测（`REFRESH_REUSED` 同步吊销 PG 与 Redis 整家族会话）、主动登出与管理员强制下线。
 - **细粒度 RBAC 授权**：维护 `identity.{roles,permissions,role_permissions,user_roles}` 权限模型，对外提供统一鉴权上下文 `AuthPrincipal`（含 `user_id`、`session_id`、`roles`、`permissions`）及声明式权限守卫 `require_permission(code)`。
 - **SEC-01 密码安全存储**：使用主密钥派生的可逆认证加密保存密码，记录 `password_key_version` 支持密钥轮换与管理员 SEC-02 加密查看/协助重置。
 - **长连接实时撤销感知**：向 SSE / WebSocket / 流式对话链路广播会话撤销事件，确保会话被撤销或账号被禁用后在有界时间内切断受保护流。

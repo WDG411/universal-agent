@@ -437,9 +437,16 @@ async fn extract_user_memory_facts_with_llm(
     let Some(ep) = resolve_worker_chat_llm(deps, user_id).await else {
         return Ok(Vec::new());
     };
-    let sys = "你是长期记忆提炼器。仅提取用户明确表达且值得跨会话长期记住的稳定事实/偏好，只输出 JSON 数组，每项格式：{\"category\":\"profile|preference|fact|project|instruction\",\"key\":\"简短英文键\",\"content\":\"精炼中文事实\"}，无信息输出 []。";
+    let Some(sys) = crate::domains::console::http::resolve_system_prompt_value(
+        Some(&deps.pg),
+        &["memory_extractor"],
+    )
+    .await
+    else {
+        return Ok(Vec::new());
+    };
     let user = format!("用户输入：{}\n助手回复：{}", truncate_utf8(user_text.trim(), 800), truncate_utf8(assistant_text.trim(), 300));
-    let raw = call_worker_llm_json(&ep, sys, &user).await?;
+    let raw = call_worker_llm_json(&ep, &sys, &user).await?;
     parse_llm_memory_json(&raw).ok_or_else(|| format!("memory extractor returned unparseable JSON: {}", truncate_utf8(&raw, 160)))
 }
 
@@ -458,13 +465,19 @@ async fn evaluate_compliance_with_settings_and_llm(
     deps: &WorkerDeps,
     payload: &ComplianceCheckPayload,
 ) -> Result<Option<String>, String> {
-    let (mut reviewer_prompt, mut custom_rules, mut keywords) = (String::new(), String::new(), Vec::new());
-    if let Ok(Some(rec)) = console_pg::get_setting(&deps.pg, "system_prompts").await {
-        if let Ok(serde_json::Value::Object(obj)) = serde_json::from_str(&rec.value_json) {
-            reviewer_prompt = obj.get("reviewer").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-            custom_rules = obj.get("reviewer_rules").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        }
-    }
+    let reviewer_prompt = crate::domains::console::http::resolve_system_prompt_value(
+        Some(&deps.pg),
+        &["reviewer"],
+    )
+    .await
+    .unwrap_or_default();
+    let mut custom_rules = crate::domains::console::http::resolve_system_prompt_value(
+        Some(&deps.pg),
+        &["reviewer_rules"],
+    )
+    .await
+    .unwrap_or_default();
+    let mut keywords = Vec::new();
     if let Ok(Some(rec)) = console_pg::get_setting(&deps.pg, "compliance_rules").await {
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&rec.value_json) {
             if let Some(arr) = val.as_array().or_else(|| val.get("keywords").and_then(|v| v.as_array())) {
@@ -479,7 +492,7 @@ async fn evaluate_compliance_with_settings_and_llm(
     if let Some(kw) = match_configured_compliance_keyword(&payload.text, &keywords) {
         return Ok(Some(format!("custom_compliance_keyword:{kw}")));
     }
-    if reviewer_prompt.is_empty() && custom_rules.is_empty() {
+    if reviewer_prompt.is_empty() || custom_rules.is_empty() {
         return Ok(None);
     }
     let endpoint = match resolve_system_compliance_llm() {
@@ -492,16 +505,9 @@ async fn evaluate_compliance_with_settings_and_llm(
     let Some(ep) = endpoint else {
         return Ok(None);
     };
-    let base = if reviewer_prompt.is_empty() {
-        "你是对话合规审核员，严格依据管理员配置的规则条款进行裁决。"
-    } else {
-        reviewer_prompt.as_str()
-    };
-    let sys = if custom_rules.is_empty() {
-        format!("{base}\n仅输出 JSON：{{\"violated\":true|false,\"reason\":\"原因\"}}。")
-    } else {
-        format!("{base}\n附加规则：\n{custom_rules}\n仅输出 JSON：{{\"violated\":true|false,\"reason\":\"原因\"}}。")
-    };
+    let sys = format!(
+        "{reviewer_prompt}\n附加规则：\n{custom_rules}\n仅输出 JSON：{{\"violated\":true|false,\"reason\":\"原因\"}}。"
+    );
     let raw = call_worker_llm_json(&ep, &sys, &truncate_utf8(payload.text.trim(), 1200))
         .await
         .map_err(|e| {

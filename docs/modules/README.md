@@ -1,6 +1,6 @@
 # agent-react 模块设计文档导航与架构全景
 
-> **文档日期**：2026-12-17  
+> **文档日期**：2026-12-18  
 > **配套总纲**：[`../architecture-design.md`](../architecture-design.md)  
 > **语音与 PSTN 专题**：[`../voice/architecture.md`](../voice/architecture.md) · [`../voice/pstn-design.md`](../voice/pstn-design.md)  
 > **数据权威**：[`../../deploy/migrations/001_schema.sql`](../../deploy/migrations/001_schema.sql)（7 Schema / 38 表）
@@ -46,7 +46,7 @@ Layer 3（编排/管理）: 04-runs-and-memory（依赖 09, 01, 02, 03, 05）
 
 ---
 
-## 3. 全栈模块落地状态矩阵（核实基线：2026-12-17）
+## 3. 全栈模块落地状态矩阵（核实基线：2026-12-18）
 
 > 所有业务模块均已完成代码模块化拆分（单文件 `<= 650` 行）并接入真实 PostgreSQL 16、Redis 7、MinIO、Milvus 与 RabbitMQ 生产链路：
 

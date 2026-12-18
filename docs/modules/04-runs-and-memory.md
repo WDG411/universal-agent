@@ -1,7 +1,7 @@
 # 04 - Agent 运行编排与长期记忆模块设计文档
 
 > **版本**：v2.1（生产落地版）  
-> **更新日期**：2026-12-17  
+> **更新日期**：2026-12-18  
 > **对照基线**：历史提交 `f5a4fd9`、数据库冻结基线 `deploy/migrations/001_schema.sql`、现役 `crates/ai-runtime/src/{graph/*,context.rs}`、`crates/gateway-server/src/{domains/chat/*,infra/rabbitmq_worker/*,infra/streams.rs}` 与 `frontend/src/features/conversations/`
 
 ---
@@ -20,7 +20,7 @@
 
 ### 1.2 明确不做什么（边界红线）
 - **长期记忆与 RAG 默认不进入语音链路**：`VOICE_RAG_ENABLED` 默认关闭（运行时可配置），默认语音路径不注入长期记忆与知识库检索。
-- **不持有合规审核写锁**：回复后合规审核通过 RabbitMQ `q.chat.compliance` 异步执行，放行 0 写库，违规时调用 03 模块无锁原子 CAS，不阻塞主对话流。
+- **不持有合规审核写锁、严禁源码硬编码审核内容**：回复后合规审核通过 RabbitMQ `q.chat.compliance` 异步执行，审核规则与提示词 100% 由管理员在「提示词管理（`reviewer` / `reviewer_rules`）」中配置驱动（未配置规则时直接放行，源码不硬编码任何具体审核内容），放行 0 写库，违规时调用 03 模块无锁原子 CAS，不阻塞主对话流。
 - **绝不生成假回复、假模型或假审批成功**：用户未配置模型/API Key、上游返回错误、工具执行失败或 HITL 审批不存在时，必须显式返回结构化错误，严禁兜底硬编码文案或返回假 `{"ok":true}`。
 
 ### 1.3 对外提供的 Rust Trait / Service 接口

@@ -1,6 +1,6 @@
 # 07 · 管理员控制台与系统运维模块设计文档
 
-> **文档状态**：生产落地版（2026-12-17）  
+> **文档状态**：生产落地版（2026-12-18）  
 > **对照依据**：数据库基线 `deploy/migrations/001_schema.sql`、现役 Rust/React/Android 实现（`crates/gateway-server/src/domains/console/*`、`frontend/src/features/console/*`、`agent-react-android/.../ui/console/*`）
 
 ---
@@ -51,11 +51,11 @@
 | 子域 / 能力 | 生产实现位置 | 关键治理与安全规则 |
 | :--- | :--- | :--- |
 | **用户列表、编辑、状态、强退、删号与 SEC-02 密码查看** | `domains/console/http/users_roles.rs` + `pg/` | 返回 `active_sessions`、`roles`、`last_login_at`；密码查看强制 `X-Client-Pubkey` Fail-Closed；内置防自我禁用/防自我删号/防自我降权/防清空最后管理员 4 条硬规则；删号写 Outbox 级联清理 |
-| **角色与细粒度权限矩阵** | `domains/console/http/users_roles.rs` + `pg/` | 完整落库 `identity.{roles,permissions,role_permissions,user_roles}`，支持权限点清单、自定义角色 CRUD、内置角色防删与 `admin` 核心权限保护 |
+| **角色与细粒度权限矩阵** | `domains/console/http/{users_roles,roles,rbac}.rs` + `pg/` | 完整落库 `identity.{roles,permissions,role_permissions,user_roles}`，支持权限点清单、自定义角色 CRUD、内置角色防删与 `admin` 核心权限保护 |
 | **受控接口开关（3 项总控）** | `domains/console/http/apis_analytics.rs` + `milvus_control.rs` | 维护 `auth_register`（`POST /api/auth/register`）、`knowledge_entry`（`ALL /api/knowledge/*`，关闭时联动停止本机 Milvus 服务）与 `voice_sessions`（`POST /api/voice/sessions`） |
-| **系统提示词版本化管理** | `domains/console/http/mail_prompts.rs` + `pg/` | 基于 `system.system_prompts` 支持列表查询、递增 `version` 更新与恢复内置默认 |
-| **系统公告管理** | `domains/console/http/mail_prompts.rs` + `pg/` | 严格拆分公开生效公告 `GET /api/announcements/active`（`published=true`）与控制台全量 CRUD 接口 |
-| **发信邮箱池（SMTP Pool）** | `domains/console/http/mail_prompts.rs` + `infra/smtp.rs` | 支持多账号 CRUD、SEC-02 密文查看、优先级轮询故障转移、出站 SSRF 校验与连通性测试 |
+| **系统提示词版本化管理** | `domains/console/http/prompts.rs` + `pg/` | 统一托管全部系统提示词（含 `router`、`chitchat`、`normal`、`voice`、`auto_title`、`reviewer`、`reviewer_rules`、`memory_extractor`、`query_expansion`、`document_repair`、`pstn_*`），零业务硬编码；支持列表查询、更新与恢复默认，留空即关闭对应能力 |
+| **系统公告管理** | `server/ext/announcements_settings.rs` + `pg/` | 严格拆分公开生效公告 `GET /api/announcements`（`published=true`）与控制台全量 CRUD 接口 |
+| **发信邮箱池（SMTP Pool）** | `domains/console/http/mail.rs` + `infra/smtp.rs` | 支持多账号 CRUD、`POST/GET` 统一 SEC-02 密文回传（无 `X-Client-Pubkey` 严格返回 `null` 不泄露明文）、优先级轮询故障转移、出站 SSRF 校验与连通性测试 |
 | **本地 TTS 引擎管理** | `domains/console/http/tts_engines.rs` | 支持 `GET /api/console/tts/engines`、`POST /api/console/tts/switch` 与 `POST /api/console/tts/power`，联动更新配置与 `cosyvoice-tts.service` 状态 |
 | **数据大屏与每日指标** | `domains/console/http/apis_analytics.rs` + `pg/` | 聚合实时活跃、DAU 与 `system.daily_metrics` 7/14/30 天多维趋势 |
 | **运维诊断抽屉** | `frontend/src/features/diagnostics/` & Android `ChatInspectorDrawer` | 实时展示对话 SSE 帧时间线与知识库引用溯源详情 |
