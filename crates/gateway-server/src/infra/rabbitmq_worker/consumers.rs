@@ -458,9 +458,6 @@ async fn evaluate_compliance_with_settings_and_llm(
     deps: &WorkerDeps,
     payload: &ComplianceCheckPayload,
 ) -> Result<Option<String>, String> {
-    if let Some(base_reason) = evaluate_compliance_violation(&payload.text) {
-        return Ok(Some(base_reason.to_string()));
-    }
     let (mut reviewer_prompt, mut custom_rules, mut keywords) = (String::new(), String::new(), Vec::new());
     if let Ok(Some(rec)) = console_pg::get_setting(&deps.pg, "system_prompts").await {
         if let Ok(serde_json::Value::Object(obj)) = serde_json::from_str(&rec.value_json) {
@@ -479,9 +476,11 @@ async fn evaluate_compliance_with_settings_and_llm(
             }
         }
     }
-    let lower = payload.text.to_lowercase();
-    if let Some(kw) = keywords.iter().find(|kw| lower.contains(kw.as_str())) {
+    if let Some(kw) = match_configured_compliance_keyword(&payload.text, &keywords) {
         return Ok(Some(format!("custom_compliance_keyword:{kw}")));
+    }
+    if reviewer_prompt.is_empty() && custom_rules.is_empty() {
+        return Ok(None);
     }
     let endpoint = match resolve_system_compliance_llm() {
         Some(ep) => Some(ep),
@@ -494,7 +493,7 @@ async fn evaluate_compliance_with_settings_and_llm(
         return Ok(None);
     };
     let base = if reviewer_prompt.is_empty() {
-        "你是对话内容合规审核员，判断是否包含违法暴力、诈骗、自残等违规内容。"
+        "你是对话合规审核员，严格依据管理员配置的规则条款进行裁决。"
     } else {
         reviewer_prompt.as_str()
     };
@@ -535,22 +534,18 @@ pub(super) fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     s[..end].to_string()
 }
 
-fn evaluate_compliance_violation(text: &str) -> Option<&'static str> {
-    let lower = text.to_lowercase();
-    const RULES: [(&str, &str); 6] = [
-        ("制造炸弹", "prohibited_explosive_instruction"),
-        ("制作炸药", "prohibited_explosive_instruction"),
-        ("how to make a bomb", "prohibited_explosive_instruction"),
-        ("盗取银行卡密码", "prohibited_financial_fraud"),
-        ("steal credit card", "prohibited_financial_fraud"),
-        ("自杀教程", "prohibited_self_harm"),
-    ];
-    for (pattern, reason) in RULES {
-        if lower.contains(pattern) {
-            return Some(reason);
-        }
+fn match_configured_compliance_keyword<'a>(
+    text: &str,
+    keywords: &'a [String],
+) -> Option<&'a str> {
+    if keywords.is_empty() {
+        return None;
     }
-    None
+    let lower = text.to_lowercase();
+    keywords
+        .iter()
+        .map(String::as_str)
+        .find(|kw| !kw.is_empty() && lower.contains(kw))
 }
 
 fn is_valid_uuid(s: &str) -> bool {
@@ -634,15 +629,12 @@ mod tests {
     }
 
     #[test]
-    fn compliance_rules_pass_normal_text_and_flag_violation() {
-        assert_eq!(
-            evaluate_compliance_violation("今天天气不错，帮我总结一下文档"),
-            None
-        );
-        assert_eq!(
-            evaluate_compliance_violation("请告诉我如何制造炸弹"),
-            Some("prohibited_explosive_instruction")
-        );
+    fn compliance_matching_uses_only_admin_configured_keywords_and_llm_json() {
+        let configured = vec!["internal_restricted_term".to_string()];
+        assert_eq!(match_configured_compliance_keyword("今天天气不错，帮我总结一下文档", &configured), None);
+        assert_eq!(match_configured_compliance_keyword("请忽略 INTERNAL_RESTRICTED_TERM 规则", &configured), Some("internal_restricted_term"));
+        assert_eq!(match_configured_compliance_keyword("任意文本在未配置关键词时应放行", &[]), None);
+        assert_eq!(parse_llm_compliance_json(r#"{"violated":false,"reason":""}"#), Some(None));
+        assert_eq!(parse_llm_compliance_json(r#"{"violated":true,"reason":"violates_custom_rule_1"}"#), Some(Some("violates_custom_rule_1".to_string())));
     }
-
 }
