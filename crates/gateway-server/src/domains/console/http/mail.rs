@@ -68,7 +68,7 @@ impl GatewayApp {
         }
     }
 
-    fn format_mail_account_json(&self, m: &console_pg::MailAccountRecord, pubkey_hdr: Option<&str>) -> String {
+    pub(crate) fn format_mail_account_json(&self, m: &console_pg::MailAccountRecord, pubkey_hdr: Option<&str>) -> String {
         let pubkey_opt = parse_client_pubkey_header(pubkey_hdr).ok().flatten();
         let sealed_pwd = if let Some(ref pk) = pubkey_opt {
             if let Ok(plain) = console_pg::decrypt_mail_account_password(self.auth.cipher().as_ref(), m) {

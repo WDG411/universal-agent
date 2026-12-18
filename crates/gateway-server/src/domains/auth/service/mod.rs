@@ -317,6 +317,15 @@ impl AuthService {
         let _ = pool.del(&Self::redis_login_lock_key(key)).await;
     }
 
+    pub(super) fn generate_session_id(&self, now: u64) -> String {
+        use rand::RngCore;
+        let seq = self.id_seq.fetch_add(1, Ordering::Relaxed);
+        let mut rnd = [0u8; 8];
+        rand::rngs::OsRng.fill_bytes(&mut rnd);
+        let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+        format!("sess_{:06}_{}_{}", seq, now, hex)
+    }
+
     /// Authenticate by username or email, issuing an HS256 JWT backed by a revocable session.
     pub async fn login(
         &self,
@@ -346,8 +355,7 @@ impl AuthService {
 
         let now = unix_now_secs();
         let exp = now + self.jwt_ttl_secs;
-        let seq = self.id_seq.fetch_add(1, Ordering::Relaxed);
-        let session_id = format!("sess_{:06}_{}", seq, now);
+        let session_id = self.generate_session_id(now);
 
         self.sessions
             .save_session(SessionRecord {

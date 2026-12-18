@@ -1,6 +1,6 @@
 //! Public/admin announcements, admin settings, mail account pool, and Android release handlers.
 
-use super::{mail_account_dto_json, pg_announcement_dto_json};
+use super::pg_announcement_dto_json;
 use crate::crypto::unix_now_secs;
 use crate::http::{format_unix_iso, GatewayApp, HttpRequest, HttpResponse};
 use crate::json::{json_opt_string, json_string, parse_json};
@@ -270,7 +270,10 @@ impl GatewayApp {
         };
         if let Some(ref pg) = self.pg {
             match console_pg::create_mail_account(pg, self.auth.cipher().as_ref(), &input).await {
-                Ok(rec) => HttpResponse::json(201, mail_account_dto_json(&rec)),
+                Ok(rec) => HttpResponse::json(
+                    201,
+                    self.format_mail_account_json(&rec, req.header("x-client-pubkey")),
+                ),
                 Err(e) => HttpResponse::error(400, "MAIL_ACCOUNT_INVALID", &e),
             }
         } else {

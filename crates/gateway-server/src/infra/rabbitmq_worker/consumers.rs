@@ -592,7 +592,7 @@ fn memory_importance_for_category(category: &str) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::ingest::chunk_markdown_parent_child;
+    use super::super::ingest::chunk_document_with_config;
     use super::*;
 
     #[test]
@@ -622,7 +622,7 @@ mod tests {
     #[test]
     fn markdown_chunking_produces_parent_and_child_chunks() {
         let doc = "# Chapter 1\nIntro text.\n## Section 1.1\nDetailed body content here.\n";
-        let parents = chunk_markdown_parent_child(doc, "guide.md");
+        let parents = chunk_document_with_config(doc, "guide.md", &Default::default());
         assert_eq!(parents.len(), 2);
         assert_eq!(parents[0].section_path, vec!["Chapter 1".to_string()]);
         assert_eq!(

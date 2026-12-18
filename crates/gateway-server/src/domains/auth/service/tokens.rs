@@ -67,10 +67,7 @@ impl AuthService {
         let exp = now + self.jwt_ttl_secs;
         let session_id = match explicit_session_id {
             Some(sid) if !sid.trim().is_empty() => sid.trim().to_string(),
-            _ => {
-                let seq = self.id_seq.fetch_add(1, Ordering::Relaxed);
-                format!("sess_{:06}_{}", seq, now)
-            }
+            _ => self.generate_session_id(now),
         };
         self.sessions
             .save_session(SessionRecord {
