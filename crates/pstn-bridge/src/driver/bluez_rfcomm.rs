@@ -103,6 +103,7 @@ pub(crate) fn spawn_rfcomm_slc_session(
             tokio::select! {
                 maybe_cmd = at_cmd_rx.recv() => {
                     let Some(cmd) = maybe_cmd else { break; };
+                    eprintln!("[pstn-bridge][hfp-at] TX ({}) -> {}", device_address, cmd.trim());
                     if rfcomm_write_all(&afd, cmd.as_bytes()).await.is_err() {
                         break;
                     }
@@ -126,6 +127,7 @@ pub(crate) fn spawn_rfcomm_slc_session(
                                         }
                                         continue;
                                     }
+                                    eprintln!("[pstn-bridge][hfp-at] RX ({}) <- {}", device_address, line);
                                     handle_unsolicited_at_line(&state, &mut tracker, &line).await;
                                 }
                             }
@@ -268,6 +270,10 @@ async fn handle_unsolicited_at_line(
     let Some(ev) = tracker.apply_ciev(line) else {
         return;
     };
+    eprintln!(
+        "[pstn-bridge][hfp-at] event={:?} call_active={} callsetup={} callheld={}",
+        ev, tracker.call_active, tracker.callsetup, tracker.callheld
+    );
     let tx_opt = {
         let mut g = state.lock().unwrap_or_else(|e| e.into_inner());
         match &ev {
