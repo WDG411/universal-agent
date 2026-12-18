@@ -51,6 +51,7 @@ import com.agentreact.android.core.network.ModelMetaResponse
 import com.agentreact.android.core.network.ThemeMode
 import com.agentreact.android.core.network.UserInfo
 import com.agentreact.android.core.network.VoiceConfiguration
+import com.agentreact.android.core.network.VoiceProfile
 import com.agentreact.android.core.update.UpdateInfo
 import com.agentreact.android.core.update.UpdateState
 import com.agentreact.android.data.repository.VoiceConfigRepository
@@ -127,6 +128,20 @@ data class SettingsActions(
     val onDownloadUpdate: (UpdateInfo) -> Unit,
     val onInstallUpdate: (File) -> Unit,
     val onOpenConsole: () -> Unit = {},
+    val onEnrollVoice: (
+        name: String,
+        refText: String,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        onSuccess: (createdVoiceId: String) -> Unit,
+        onError: (String) -> Unit,
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    val onDeleteVoice: (
+        voiceId: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit,
+    ) -> Unit = { _, _, _ -> },
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -344,15 +359,18 @@ fun SettingsScreen(
                     preview = preview,
                     activeSystemVoice = activeSystemVoice,
                     activeCustomVoice = activeCustomVoice,
+                    customVoices = allCustomVoices,
                     activeVoiceLabel = activeVoiceLabel,
                     voiceUnavailableReason = voiceUnavailableReason,
                     onRefreshAll = actions.onRefreshAll,
                     onSelectSpeed = actions.onSelectSpeed,
+                    onSelectVoice = actions.onSelectVoice,
                     onOpenVoicePicker = { activeSheet = VoicePickerSheet.SYSTEM_VOICE },
                     onPreviewVoice = actions.onPreviewVoice,
                     onStopPreview = actions.onStopPreview,
                     onClearPreviewError = actions.onClearPreviewError,
-                    onOpenModelsConfig = { navigateToSubPage(SettingsSubPage.MODELS) },
+                    onEnrollVoice = actions.onEnrollVoice,
+                    onDeleteVoice = actions.onDeleteVoice,
                 )
 
                 SettingsSubPage.PSTN -> SettingsPstnSubPage(

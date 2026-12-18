@@ -2,9 +2,22 @@ package com.agentreact.android.data.repository
 
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.AuthorizedHttpTransport
+import com.agentreact.android.core.network.OkResponse
 import com.agentreact.android.core.network.PreferencesStore
 import com.agentreact.android.core.network.VoiceConfiguration
 import com.agentreact.android.core.network.VoicePreviewRequest
+import com.agentreact.android.core.network.VoiceProfile
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.toRequestBody
+
+@Serializable
+private data class DeleteVoiceRequest(
+    @SerialName("voice_id") val voiceId: String,
+)
 
 data class VoiceSelectionValidation(
     val reconciledAsrId: String? = null,
@@ -61,6 +74,29 @@ class VoiceConfigRepository(
         serializer = VoicePreviewRequest.serializer(),
         defaultMediaType = "audio/mpeg",
     )
+
+    suspend fun enrollVoice(
+        name: String,
+        refText: String,
+        language: String = "Chinese",
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ): VoiceProfile {
+        val media = mimeType.toMediaTypeOrNull() ?: "audio/wav".toMediaType()
+        return transport.postMultipartJson("/voice/enroll") {
+            MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("name", name.trim())
+                .addFormDataPart("ref_text", refText.trim())
+                .addFormDataPart("language", language.trim().ifBlank { "Chinese" })
+                .addFormDataPart("file", fileName, bytes.toRequestBody(media))
+                .build()
+        }
+    }
+
+    suspend fun deleteVoice(voiceId: String): OkResponse =
+        transport.postJson("/voice/delete", DeleteVoiceRequest(voiceId = voiceId))
 
     companion object {
         /**

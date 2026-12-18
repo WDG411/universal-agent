@@ -216,6 +216,27 @@ internal fun SettingsRoute(
             onCheckUpdate = viewModel.updateCoordinator::checkManually,
             onDownloadUpdate = viewModel.updateCoordinator::downloadAndInstall,
             onInstallUpdate = viewModel.updateCoordinator::installApk,
+            onEnrollVoice = { name, refText, fileName, mimeType, bytes, onSuccess, onError ->
+                viewModel.sessionCoordinator.enrollVoiceProfile(
+                    name = name,
+                    refText = refText,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    bytes = bytes,
+                    onSuccess = { createdId ->
+                        viewModel.updateVoiceSelection(voiceId = createdId, isSystem = false)
+                        onSuccess(createdId)
+                    },
+                    onError = onError,
+                )
+            },
+            onDeleteVoice = { voiceId, onSuccess, onError ->
+                viewModel.sessionCoordinator.deleteVoiceProfile(
+                    voiceId = voiceId,
+                    onSuccess = onSuccess,
+                    onError = onError,
+                )
+            },
         ),
         modelsViewModel = viewModel.modelsViewModel,
         knowledgeViewModel = viewModel.knowledgeViewModel,

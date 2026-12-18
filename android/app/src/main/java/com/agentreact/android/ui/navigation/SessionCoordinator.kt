@@ -331,6 +331,67 @@ class SessionCoordinator(
         }
     }
 
+    fun enrollVoiceProfile(
+        name: String,
+        refText: String,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        onSuccess: (createdVoiceId: String) -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        scope.launch {
+            runCatching {
+                voiceConfigRepository.enrollVoice(
+                    name = name,
+                    refText = refText,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    bytes = bytes,
+                )
+            }.onSuccess { created ->
+                runCatching { voiceConfigRepository.fetchAndReconcileVoiceConfig() }
+                    .onSuccess { result ->
+                        _state.update {
+                            it.copy(
+                                voiceConfig = result.config,
+                                selectedVoiceUnavailableReason = result.selectedVoiceUnavailableReason,
+                                settingsStatus = "已新增克隆音色「${created.name}」",
+                            )
+                        }
+                    }
+                onSuccess(created.id)
+            }.onFailure { err ->
+                onError(err.message ?: "上传克隆音色失败")
+            }
+        }
+    }
+
+    fun deleteVoiceProfile(
+        voiceId: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        scope.launch {
+            runCatching { voiceConfigRepository.deleteVoice(voiceId) }
+                .onSuccess {
+                    runCatching { voiceConfigRepository.fetchAndReconcileVoiceConfig() }
+                        .onSuccess { result ->
+                            _state.update {
+                                it.copy(
+                                    voiceConfig = result.config,
+                                    selectedVoiceUnavailableReason = result.selectedVoiceUnavailableReason,
+                                    settingsStatus = "已删除克隆音色",
+                                )
+                            }
+                        }
+                    onSuccess()
+                }.onFailure { err ->
+                    onError(err.message ?: "删除克隆音色失败")
+                }
+        }
+    }
+
     fun updateProfile(displayName: String, onSuccess: () -> Unit = {}) {
         val trimmed = displayName.trim()
         if (trimmed.length < 2) {

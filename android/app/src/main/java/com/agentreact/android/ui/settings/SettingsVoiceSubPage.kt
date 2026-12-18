@@ -1,6 +1,6 @@
 package com.agentreact.android.ui.settings
 
-import androidx.compose.foundation.BorderStroke
+import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,8 +19,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Campaign
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Speed
@@ -35,32 +33,33 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.agentreact.android.core.media.DeviceMediaRepository
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.core.network.VoiceModelOption
 import com.agentreact.android.core.network.VoiceProfile
 import com.agentreact.android.ui.theme.AppMonoTypography
 import com.agentreact.android.ui.theme.FlPickerField
 import com.agentreact.android.ui.theme.LocalAppFeedback
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private const val DEFAULT_PREVIEW_SENTENCE =
     "你好，我是你的智能助手，现在正在为你播报这段自定义试听内容。"
-private const val CUSTOM_MODEL_CONFIG_SUBTITLE =
-    "前往模型配置页面管理自定义 API 模型与默认角色绑定"
 
 @Composable
 internal fun SettingsVoiceSubPage(
@@ -68,17 +67,37 @@ internal fun SettingsVoiceSubPage(
     preview: VoicePreviewUiState,
     activeSystemVoice: VoiceModelOption?,
     activeCustomVoice: VoiceProfile?,
+    customVoices: List<VoiceProfile> = emptyList(),
     activeVoiceLabel: String,
     voiceUnavailableReason: String?,
     onRefreshAll: () -> Unit,
     onSelectSpeed: (Float) -> Unit,
+    onSelectVoice: (voiceId: String, isSystem: Boolean) -> Unit = { _, _ -> },
     onOpenVoicePicker: () -> Unit,
     onPreviewVoice: (voiceId: String, isSystem: Boolean, customText: String?) -> Unit,
     onStopPreview: () -> Unit,
-    onOpenModelsConfig: () -> Unit,
+    onEnrollVoice: (
+        name: String,
+        refText: String,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        onSuccess: (createdVoiceId: String) -> Unit,
+        onError: (String) -> Unit,
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onDeleteVoice: (
+        voiceId: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit,
+    ) -> Unit = { _, _, _ -> },
     onClearPreviewError: () -> Unit = {},
 ) {
     val appFeedback = LocalAppFeedback.current
+    val context = LocalContext.current
+    val uiScope = rememberCoroutineScope()
+    val mediaRepo = remember(context.applicationContext) {
+        DeviceMediaRepository(context.applicationContext)
+    }
     LaunchedEffect(preview.error, appFeedback) {
         val err = preview.error?.trim()
         if (!err.isNullOrEmpty() && appFeedback != null) {
@@ -90,6 +109,10 @@ internal fun SettingsVoiceSubPage(
         mutableFloatStateOf(prefs.speechSpeed)
     }
     var customPreviewText by remember { mutableStateOf(DEFAULT_PREVIEW_SENTENCE) }
+    var showEnrollDialog by remember { mutableStateOf(false) }
+    var enrolling by remember { mutableStateOf(false) }
+    var enrollError by remember { mutableStateOf<String?>(null) }
+    var deletingVoiceId by remember { mutableStateOf<String?>(null) }
 
     val activeVoiceId = activeSystemVoice?.id ?: activeCustomVoice?.id
     val activeIsSystem = activeSystemVoice != null
@@ -168,8 +191,37 @@ internal fun SettingsVoiceSubPage(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                     )
 
-                    VoiceCloneAndCustomModelSection(
-                        onOpenModelsConfig = onOpenModelsConfig,
+                    VoiceCloneSection(
+                        customVoices = customVoices,
+                        selectedVoiceId = if (!activeIsSystem) prefs.selectedVoiceId else null,
+                        preview = preview,
+                        deletingVoiceId = deletingVoiceId,
+                        onOpenEnrollDialog = {
+                            enrollError = null
+                            showEnrollDialog = true
+                        },
+                        onSelectVoice = { id -> onSelectVoice(id, false) },
+                        onTogglePreview = { id ->
+                            if (preview.loadingVoiceId == id || preview.playingVoiceId == id) {
+                                onStopPreview()
+                            } else {
+                                onPreviewVoice(id, false, null)
+                            }
+                        },
+                        onDeleteVoice = { id ->
+                            deletingVoiceId = id
+                            onDeleteVoice(
+                                id,
+                                {
+                                    deletingVoiceId = null
+                                    appFeedback?.showSuccess("已删除克隆音色")
+                                },
+                                { err ->
+                                    deletingVoiceId = null
+                                    appFeedback?.showError(err)
+                                },
+                            )
+                        },
                     )
 
                     if (appFeedback == null && !preview.error.isNullOrBlank()) {
@@ -188,6 +240,49 @@ internal fun SettingsVoiceSubPage(
                     }
                 }
             }
+        }
+
+        if (showEnrollDialog) {
+            VoiceEnrollDialog(
+                busy = enrolling,
+                errorMessage = enrollError,
+                onDismiss = {
+                    if (!enrolling) {
+                        showEnrollDialog = false
+                        enrollError = null
+                    }
+                },
+                onSubmit = { voiceName, refText, audioUri ->
+                    enrolling = true
+                    enrollError = null
+                    uiScope.launch {
+                        runCatching { mediaRepo.readUploadFile(audioUri) }
+                            .onSuccess { file ->
+                                onEnrollVoice(
+                                    voiceName,
+                                    refText,
+                                    file.fileName,
+                                    file.mimeType,
+                                    file.bytes,
+                                    {
+                                        enrolling = false
+                                        showEnrollDialog = false
+                                        enrollError = null
+                                        appFeedback?.showSuccess("已新增克隆音色「$voiceName」")
+                                    },
+                                    { err ->
+                                        enrolling = false
+                                        enrollError = err
+                                    },
+                                )
+                            }
+                            .onFailure { err ->
+                                enrolling = false
+                                enrollError = err.message ?: "读取音频文件失败"
+                            }
+                    }
+                },
+            )
         }
 
         // Card 2: 自定义语句试听
@@ -361,41 +456,6 @@ private fun VoiceSelectorSection(
                 onClick = onTogglePreview,
             )
         }
-    }
-}
-
-@Composable
-private fun VoiceCloneAndCustomModelSection(
-    onOpenModelsConfig: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.GraphicEq,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                text = "自定义 API 模型",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-
-        DashedUploadBox(
-            icon = Icons.Rounded.Memory,
-            iconBg = MaterialTheme.colorScheme.surfaceContainer,
-            iconTint = MaterialTheme.colorScheme.onSurface,
-            title = "自定义 API 模型配置",
-            subtitle = CUSTOM_MODEL_CONFIG_SUBTITLE,
-            actionLabel = "前往配置",
-            onClick = onOpenModelsConfig,
-        )
     }
 }
 
