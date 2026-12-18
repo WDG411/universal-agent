@@ -253,13 +253,39 @@ pub(crate) fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn extract_wav_data_payload(raw: &[u8]) -> Result<&[u8], String> {
+    if raw.len() < 12 || &raw[0..4] != b"RIFF" || &raw[8..12] != b"WAVE" {
+        return Ok(raw);
+    }
+    let mut pos: usize = 12;
+    while pos + 8 <= raw.len() {
+        let chunk_id = &raw[pos..pos + 4];
+        let chunk_size =
+            u32::from_le_bytes([raw[pos + 4], raw[pos + 5], raw[pos + 6], raw[pos + 7]]) as usize;
+        let payload_start = pos + 8;
+        if chunk_id == b"data" {
+            let payload_end = if chunk_size == 0
+                || chunk_size == u32::MAX as usize
+                || payload_start.saturating_add(chunk_size) > raw.len()
+            {
+                raw.len()
+            } else {
+                payload_start + chunk_size
+            };
+            return Ok(&raw[payload_start..payload_end]);
+        }
+        // RIFF chunks are padded to even byte boundaries.
+        let padded = chunk_size.saturating_add(chunk_size & 1);
+        pos = match payload_start.checked_add(padded) {
+            Some(next) if next > pos => next,
+            _ => break,
+        };
+    }
+    Err("无效的 WAV 音频头：缺少 data 块".to_string())
+}
+
 pub(crate) fn decode_pcm16le_16k(raw: &[u8]) -> Result<Vec<i16>, String> {
-    // Strip standard 44-byte RIFF/WAVE header if caller uploaded a WAV container.
-    let pcm_bytes = if raw.len() > 44 && &raw[0..4] == b"RIFF" && &raw[8..12] == b"WAVE" {
-        &raw[44..]
-    } else {
-        raw
-    };
+    let pcm_bytes = extract_wav_data_payload(raw)?;
     if pcm_bytes.len() < 320 {
         return Err("音频过短，请再说一次".to_string());
     }
@@ -382,5 +408,68 @@ pub(crate) async fn serve_on_listener(
         }
     }
     Ok(handled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_wav(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (id, payload) in chunks {
+            body.extend_from_slice(*id);
+            body.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            body.extend_from_slice(payload);
+            if payload.len() % 2 == 1 {
+                body.push(0);
+            }
+        }
+        let mut out = Vec::with_capacity(12 + body.len());
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&((4 + body.len()) as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(&body);
+        out
+    }
+
+    #[test]
+    fn decode_pcm16le_16k_parses_standard_44b_and_extended_list_info_wav_without_header_garbage() {
+        let pcm: Vec<i16> = (0..200).map(|i| (i * 17) as i16).collect();
+        let pcm_bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let fmt_chunk = [0u8; 16];
+
+        // 1. Standard 44-byte WAV
+        let std_wav = build_wav(&[(b"fmt ", &fmt_chunk), (b"data", &pcm_bytes)]);
+        assert_eq!(decode_pcm16le_16k(&std_wav).unwrap(), pcm);
+
+        // 2. ffmpeg-style WAV with LIST/INFO metadata chunk (odd-sized to also test RIFF padding)
+        let list_info = b"INFOISFT\x0d\x00\x00\x00Lavf61.7.100\x00"; // 25 bytes (odd!)
+        let ext_wav = build_wav(&[
+            (b"fmt ", &fmt_chunk),
+            (b"LIST", list_info),
+            (b"data", &pcm_bytes),
+        ]);
+        assert_eq!(decode_pcm16le_16k(&ext_wav).unwrap(), pcm);
+
+        // 3. Raw PCM16LE without RIFF header
+        assert_eq!(decode_pcm16le_16k(&pcm_bytes).unwrap(), pcm);
+    }
+
+    #[test]
+    fn decode_pcm16le_16k_rejects_short_audio_and_wav_without_data_chunk() {
+        assert!(decode_pcm16le_16k(&[0u8; 100]).is_err());
+        let no_data_wav = build_wav(&[(b"fmt ", &[0u8; 16])]);
+        let err = decode_pcm16le_16k(&no_data_wav).unwrap_err();
+        assert!(err.contains("data"));
+    }
+
+    #[test]
+    fn decode_base64_and_constant_time_eq_handle_standard_and_invalid_inputs() {
+        assert_eq!(decode_base64_bytes("SGVsbG8=").unwrap(), b"Hello");
+        assert!(decode_base64_bytes("bad*char").is_err());
+        assert!(constant_time_eq(b"secret123", b"secret123"));
+        assert!(!constant_time_eq(b"secret123", b"secret124"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+    }
 }
 

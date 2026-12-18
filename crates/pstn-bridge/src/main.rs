@@ -106,6 +106,21 @@ async fn resolve_driver() -> Arc<dyn PstnDriver> {
     std::process::exit(1);
 }
 
+fn resolve_bind_addr(env_val: Option<String>) -> String {
+    env_val
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "127.0.0.1:18203".to_string())
+}
+
+fn format_bind_failure(bind_addr: &str, err: &dyn std::fmt::Display) -> String {
+    format!("PSTN_BRIDGE_BIND_FAILED ({}): {}", bind_addr, err)
+}
+
+fn format_serve_failure(err: &dyn std::fmt::Display) -> String {
+    format!("PSTN_BRIDGE_SERVE_FAILED: {}", err)
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = env::args().collect();
@@ -123,7 +138,7 @@ async fn main() {
         std::process::exit(1);
     }
 
-    let bind_addr = env::var("PSTN_BRIDGE_BIND").unwrap_or_else(|_| "127.0.0.1:18203".to_string());
+    let bind_addr = resolve_bind_addr(env::var("PSTN_BRIDGE_BIND").ok());
     let gateway_url =
         env::var("GATEWAY_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:18000".to_string());
     let internal_secret = env::var("APP_SECRET_KEY").unwrap_or_default();
@@ -135,11 +150,42 @@ async fn main() {
         internal_secret: Arc::new(internal_secret),
     });
 
-    let listener = tokio::net::TcpListener::bind(&bind_addr)
-        .await
-        .unwrap_or_else(|e| panic!("failed to bind pstn-bridge on {}: {}", bind_addr, e));
+    let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
+        Ok(l) => l,
+        Err(err) => {
+            eprintln!("{}", format_bind_failure(&bind_addr, &err));
+            std::process::exit(1);
+        }
+    };
     eprintln!("[pstn-bridge] listening on http://{}", bind_addr);
-    axum::serve(listener, router)
-        .await
-        .expect("pstn-bridge server error");
+    if let Err(err) = axum::serve(listener, router).await {
+        eprintln!("{}", format_serve_failure(&err));
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_bind_addr_defaults_and_trims_overrides() {
+        assert_eq!(resolve_bind_addr(None), "127.0.0.1:18203");
+        assert_eq!(resolve_bind_addr(Some("   ".to_string())), "127.0.0.1:18203");
+        assert_eq!(
+            resolve_bind_addr(Some(" 127.0.0.1:19000 \n".to_string())),
+            "127.0.0.1:19000"
+        );
+    }
+
+    #[test]
+    fn startup_failure_messages_include_structured_prefix_and_context() {
+        let bind_msg = format_bind_failure("127.0.0.1:18203", &"address in use");
+        assert_eq!(
+            bind_msg,
+            "PSTN_BRIDGE_BIND_FAILED (127.0.0.1:18203): address in use"
+        );
+        let serve_msg = format_serve_failure(&"listener closed");
+        assert_eq!(serve_msg, "PSTN_BRIDGE_SERVE_FAILED: listener closed");
+    }
 }

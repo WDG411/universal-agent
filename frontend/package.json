@@ -19,7 +19,6 @@
     "@radix-ui/react-select": "^2.4.1",
     "@radix-ui/react-switch": "^1.4.1",
     "@radix-ui/react-tabs": "^1.2.1",
-    "@ricky0123/vad-web": "0.0.31",
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-query": "^5.108.4",
     "@tanstack/react-table": "^8.21.3",
@@ -28,7 +27,6 @@
     "livekit-client": "^2.26.3",
     "lucide-react": "^1.83.0",
     "motion": "^14.14.0",
-    "onnxruntime-web": "1.22.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-dropzone": "^20.2.1",
@@ -55,7 +53,6 @@
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.73.0",
     "vite": "^8.4.0",
-    "vite-plugin-static-copy": "4.1.1",
     "vitest": "^3.2.7"
   }
 }

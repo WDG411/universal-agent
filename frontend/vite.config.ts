@@ -4,7 +4,6 @@ import path from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type HtmlTagDescriptor, type Plugin } from 'vite';
-import { viteStaticCopy } from 'vite-plugin-static-copy';
 
 function injectDeployVersionPlugin(): Plugin {
   return {
@@ -36,20 +35,6 @@ export default defineConfig({
     react(),
     tailwindcss(),
     injectDeployVersionPlugin(),
-    viteStaticCopy({ targets: [
-      {
-        src: 'node_modules/@ricky0123/vad-web/dist/{silero_vad_v5.onnx,vad.worklet.bundle.min.js}',
-        dest: 'voice',
-        rename: { stripBase: true },
-      },
-      {
-        // @ricky0123/vad-web 在 numThreads = 1 CPU WASM 模式下仅加载标准版 ort-wasm-simd-threaded.{mjs,wasm}，
-        // 排除 21MB 的 WebGPU/JSEP 变体以显著减小 dist/voice 体积。
-        src: 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.{mjs,wasm}',
-        dest: 'voice',
-        rename: { stripBase: true },
-      },
-    ] }),
   ],
   build: {
     // livekit-client is a lazily imported external WebRTC SDK (~613 kB single ESM bundle).
@@ -108,12 +93,12 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8000',
+        target: 'http://127.0.0.1:18000',
         changeOrigin: true,
         ws: true,
       },
       '/health': {
-        target: 'http://127.0.0.1:8000',
+        target: 'http://127.0.0.1:18000',
         changeOrigin: true,
       },
     },

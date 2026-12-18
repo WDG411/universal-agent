@@ -129,3 +129,77 @@ fn escape_pg_like_escapes_backslash_percent_and_underscore() {
     assert_eq!(escape_pg_like("100%_a\\b"), r"100\%\_a\\b");
     assert_eq!(escape_pg_like("plain text"), "plain text");
 }
+
+#[test]
+fn pg_row_accessors_cover_present_missing_and_malformed_cells() {
+    let row = PgRow {
+        columns: vec![
+            "flag_t".to_string(),
+            "flag_true".to_string(),
+            "flag_one".to_string(),
+            "flag_f".to_string(),
+            "i64_ok".to_string(),
+            "u64_ok".to_string(),
+            "f64_ok".to_string(),
+            "bad_num".to_string(),
+            "null_col".to_string(),
+        ],
+        values: vec![
+            Some("t".to_string()),
+            Some("true".to_string()),
+            Some("1".to_string()),
+            Some("f".to_string()),
+            Some("-42".to_string()),
+            Some("99".to_string()),
+            Some("3.5".to_string()),
+            Some("not_a_number".to_string()),
+            None,
+        ],
+    };
+
+    assert_eq!(row.get("flag_t"), Some("t"));
+    assert_eq!(row.get("null_col"), None);
+    assert_eq!(row.get("nonexistent"), None);
+    assert_eq!(row.get_str("null_col"), "");
+    assert!(row.get_bool("flag_t"));
+    assert!(row.get_bool("flag_true"));
+    assert!(row.get_bool("flag_one"));
+    assert!(!row.get_bool("flag_f"));
+    assert!(!row.get_bool("nonexistent"));
+    assert_eq!(row.get_i64("i64_ok"), Some(-42));
+    assert_eq!(row.get_i64("bad_num"), None);
+    assert_eq!(row.get_u64("u64_ok"), Some(99));
+    assert_eq!(row.get_u64("i64_ok"), None);
+    assert_eq!(row.get_f64("f64_ok"), Some(3.5));
+    assert_eq!(row.get_f64("bad_num"), None);
+}
+
+#[test]
+fn pg_decode_bytea_rejects_missing_prefix_odd_len_and_bad_hex() {
+    assert_eq!(pg_decode_bytea("\\x"), Some(Vec::new()));
+    assert_eq!(pg_decode_bytea("\\x0aFF"), Some(vec![0x0a, 0xff]));
+    assert_eq!(pg_decode_bytea("68656c6c6f"), None);
+    assert_eq!(pg_decode_bytea("\\x123"), None);
+    assert_eq!(pg_decode_bytea("\\xzz"), None);
+}
+
+#[test]
+fn decode_pg_binary_value_handles_edge_lengths_and_fallbacks() {
+    assert!(decode_pg_binary_value(&Type::TIMESTAMPTZ, &[0, 1, 2]).is_err());
+    assert!(decode_pg_binary_value(&Type::TIMESTAMP, &[0, 1, 2]).is_err());
+    assert!(decode_pg_binary_value(&Type::DATE, &[0, 1]).is_err());
+    // JSONB without leading 0x01 version byte still decodes UTF-8 safely
+    assert_eq!(
+        decode_pg_binary_value(&Type::JSONB, br#"{"raw":true}"#).unwrap(),
+        r#"{"raw":true}"#
+    );
+    // Unknown custom wire type: valid UTF-8 returns text, non-UTF-8 returns hex escape
+    assert_eq!(
+        decode_pg_binary_value(&Type::XML, b"<ok/>").unwrap(),
+        "<ok/>"
+    );
+    assert_eq!(
+        decode_pg_binary_value(&Type::XML, &[0xff, 0xfe]).unwrap(),
+        "\\xfffe"
+    );
+}

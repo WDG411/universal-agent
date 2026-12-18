@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::crypto::unix_now_secs;
@@ -41,6 +42,46 @@ const MAX_ENROLL_AUDIO_BYTES: usize = 12 * 1024 * 1024;
 const MIN_REF_AUDIO_SECS: f64 = 3.0;
 const MAX_REF_AUDIO_SECS: f64 = 30.0;
 const COSYVOICE_SPEAKERS_CACHE_KEY: &str = "cache:cosyvoice:speakers";
+static ENROLL_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_enroll_tmp_stem(ts_nanos: u128, seq: u64) -> String {
+    format!("enroll_{ts_nanos}_{seq}")
+}
+
+fn validate_ref_audio_duration(duration: f64) -> Result<(), String> {
+    if !duration.is_finite() || duration < MIN_REF_AUDIO_SECS {
+        return Err(format!(
+            "参考音频过短（当前 {:.1} 秒），请上传至少 3 秒的清晰人声录音",
+            duration.max(0.0)
+        ));
+    }
+    if duration > MAX_REF_AUDIO_SECS {
+        return Err(format!(
+            "参考音频过长（当前 {:.1} 秒），请裁剪至 30 秒以内（建议 5~15 秒）",
+            duration
+        ));
+    }
+    Ok(())
+}
+
+fn build_register_speaker_payload(
+    speaker_id: &str,
+    ref_text: &str,
+    language: &str,
+    wav_24k: &[u8],
+) -> String {
+    format!(
+        r#"{{"speaker_id":{},"ref_text":{},"language":{},"ref_audio_base64":{}}}"#,
+        json_string(speaker_id),
+        json_string(ref_text),
+        json_string(language),
+        json_string(&base64_encode(wav_24k)),
+    )
+}
+
+fn build_unregister_speaker_payload(speaker_id: &str) -> String {
+    format!(r#"{{"speaker_id":{}}}"#, json_string(speaker_id))
+}
 
 pub(crate) fn is_user_private_speaker_id(spk: &str) -> bool {
     let Some(rest) = spk.strip_prefix('u') else {
@@ -103,7 +144,9 @@ fn transcode_to_wav(src: &PathBuf, dst: &PathBuf, sample_rate: u32, pad_tail_ms:
         let sec = (ms as f64) / 1000.0;
         cmd.args(["-af", &format!("apad=pad_dur={sec:.2}")]);
     }
-    cmd.args(["-c:a", "pcm_s16le"]).arg(dst);
+    // Strip container metadata chunks (LIST/INFO) so output is a clean deterministic 44-byte WAV header.
+    cmd.args(["-map_metadata", "-1", "-fflags", "+bitexact", "-c:a", "pcm_s16le"])
+        .arg(dst);
     let out = cmd.output().map_err(|e| format!("ffmpeg 转码不可用: {e}"))?;
     if !out.status.success() || !dst.is_file() {
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -121,27 +164,18 @@ fn normalize_and_transcode_audio(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    let seq = ENROLL_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stem = next_enroll_tmp_stem(ts, seq);
     let tmp_dir = std::env::temp_dir().join("agent-react-voice-enroll");
     let _ = std::fs::create_dir_all(&tmp_dir);
-    let src = tmp_dir.join(format!("enroll_{ts}.{ext}"));
-    let dst_24k = tmp_dir.join(format!("enroll_{ts}_24k.wav"));
-    let dst_16k = tmp_dir.join(format!("enroll_{ts}_16k.wav"));
+    let src = tmp_dir.join(format!("{stem}.{ext}"));
+    let dst_24k = tmp_dir.join(format!("{stem}_24k.wav"));
+    let dst_16k = tmp_dir.join(format!("{stem}_16k.wav"));
 
     let res = (|| -> Result<(Vec<u8>, Option<Vec<u8>>, f64), String> {
         std::fs::write(&src, raw_bytes).map_err(|e| format!("写入临时音频失败: {e}"))?;
         let duration = probe_audio_duration_secs(&src)?;
-        if duration < MIN_REF_AUDIO_SECS {
-            return Err(format!(
-                "参考音频过短（当前 {:.1} 秒），请上传至少 3 秒的清晰人声录音",
-                duration
-            ));
-        }
-        if duration > MAX_REF_AUDIO_SECS {
-            return Err(format!(
-                "参考音频过长（当前 {:.1} 秒），请裁剪至 30 秒以内（建议 5~15 秒）",
-                duration
-            ));
-        }
+        validate_ref_audio_duration(duration)?;
         // Pad ~0.35s tail silence on the 24kHz mono reference WAV to reduce ICL boundary artifacts.
         let wav_24k = transcode_to_wav(&src, &dst_24k, 24_000, Some(350))?;
         let wav_16k = if need_16k_for_asr {
@@ -309,13 +343,8 @@ impl GatewayApp {
 
         let reg_url = format!("{}/speakers/register", tts_base.trim_end_matches('/'));
         let bearer = format!("Bearer {}", self.config.app_secret_key);
-        let reg_body = format!(
-            r#"{{"speaker_id":{},"ref_text":{},"language":{},"ref_audio_base64":{}}}"#,
-            json_string(&upstream_voice_id),
-            json_string(&ref_text),
-            json_string(&language),
-            json_string(&base64_encode(&wav_24k)),
-        );
+        let reg_body =
+            build_register_speaker_payload(&upstream_voice_id, &ref_text, &language, &wav_24k);
         match crate::infra::internal_http::post_bytes(
             &reg_url,
             &[
@@ -360,7 +389,28 @@ impl GatewayApp {
         .await
         {
             Ok(r) => r,
-            Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
+            Err(e) => {
+                // Compensate by unregistering the newly hot-loaded speaker so no orphan remains in TTS gateway.
+                let unreg_url = format!("{}/speakers/unregister", tts_base.trim_end_matches('/'));
+                let unreg_body = build_unregister_speaker_payload(&upstream_voice_id);
+                if let Err(comp_err) = crate::infra::internal_http::post_bytes(
+                    &unreg_url,
+                    &[
+                        ("Content-Type", "application/json"),
+                        ("Authorization", &bearer),
+                    ],
+                    unreg_body.as_bytes(),
+                    Duration::from_secs(15),
+                )
+                .await
+                {
+                    eprintln!(
+                        "[voice-enroll] compensating unregister failed for {upstream_voice_id}: {comp_err}"
+                    );
+                }
+                self.redis_cache.invalidate(COSYVOICE_SPEAKERS_CACHE_KEY).await;
+                return HttpResponse::error(500, "DB_ERROR", &e);
+            }
         };
 
         HttpResponse::json(
@@ -394,5 +444,73 @@ impl GatewayApp {
             }
         }
         trimmed.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_user_private_speaker_id_distinguishes_tenant_clones_from_shared_voices() {
+        assert!(is_user_private_speaker_id("u1_abc123"));
+        assert!(is_user_private_speaker_id("u998877_6789abcd"));
+        assert!(!is_user_private_speaker_id("my_voice"));
+        assert!(!is_user_private_speaker_id("u_abc123"));
+        assert!(!is_user_private_speaker_id("u12a_abc"));
+        assert!(!is_user_private_speaker_id("u12_"));
+        assert!(!is_user_private_speaker_id(""));
+    }
+
+    #[test]
+    fn sanitize_audio_ext_maps_known_extensions_and_falls_back_to_bin() {
+        assert_eq!(sanitize_audio_ext(Some("clip.WAV")), "wav");
+        assert_eq!(sanitize_audio_ext(Some("voice.note.mp4")), "m4a");
+        assert_eq!(sanitize_audio_ext(Some("sample.opus")), "opus");
+        assert_eq!(sanitize_audio_ext(Some("malicious.sh")), "bin");
+        assert_eq!(sanitize_audio_ext(None), "bin");
+    }
+
+    #[test]
+    fn base64_encode_matches_rfc4648_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn validate_ref_audio_duration_enforces_3s_to_30s_bounds() {
+        assert!(validate_ref_audio_duration(3.0).is_ok());
+        assert!(validate_ref_audio_duration(12.5).is_ok());
+        assert!(validate_ref_audio_duration(30.0).is_ok());
+        assert!(validate_ref_audio_duration(2.99).unwrap_err().contains("过短"));
+        assert!(validate_ref_audio_duration(30.01).unwrap_err().contains("过长"));
+        assert!(validate_ref_audio_duration(f64::NAN).is_err());
+    }
+
+    #[test]
+    fn next_enroll_tmp_stem_and_gateway_payloads_are_unique_and_valid_json() {
+        let s1 = next_enroll_tmp_stem(1_700_000_000, 0);
+        let s2 = next_enroll_tmp_stem(1_700_000_000, 1);
+        assert_ne!(s1, s2);
+        assert_eq!(s1, "enroll_1700000000_0");
+
+        let reg = parse_json(&build_register_speaker_payload(
+            "u7_deadbeef",
+            "你好\"世界\"",
+            "Chinese",
+            b"RIFF",
+        ))
+        .expect("register payload must be valid JSON");
+        assert_eq!(reg.get_str("speaker_id"), Some("u7_deadbeef"));
+        assert_eq!(reg.get_str("ref_text"), Some("你好\"世界\""));
+        assert_eq!(reg.get_str("language"), Some("Chinese"));
+        assert_eq!(reg.get_str("ref_audio_base64"), Some("UklGRg=="));
+
+        let unreg = parse_json(&build_unregister_speaker_payload("u7_deadbeef"))
+            .expect("unregister payload must be valid JSON");
+        assert_eq!(unreg.get_str("speaker_id"), Some("u7_deadbeef"));
     }
 }

@@ -34,6 +34,11 @@ const PROFILE_PATH: &str = "/com/agentreact/pstn/hfp_hf";
 const AGENT_PATH: &str = "/com/agentreact/pstn/agent";
 const ADAPTER_PATH: &str = "/org/bluez/hci0";
 
+fn validate_dbus_object_path<'a>(raw: &'a str, label: &str) -> Result<ObjectPath<'a>, String> {
+    ObjectPath::try_from(raw)
+        .map_err(|e| format!("invalid BlueZ {} path {}: {}", label, raw, e))
+}
+
 pub(crate) struct ActiveRfcommSession {
     pub device_path: String,
     pub device_address: String,
@@ -239,7 +244,7 @@ impl BluezHfpDriver {
         // Bits 0..4 (0x001f) baseline HF features + Bit 5 (0x0020) Wide Band Speech (16kHz mSBC).
         opts.insert("Features", Value::from(0x003fu16));
 
-        let profile_obj = ObjectPath::try_from(PROFILE_PATH).unwrap();
+        let profile_obj = validate_dbus_object_path(PROFILE_PATH, "profile")?;
         conn.call_method(
             Some("org.bluez"),
             "/org/bluez",
@@ -250,7 +255,7 @@ impl BluezHfpDriver {
         .await
         .map_err(|e| format!("RegisterProfile(HFP-HF) failed: {}", e))?;
 
-        let agent_obj = ObjectPath::try_from(AGENT_PATH).unwrap();
+        let agent_obj = validate_dbus_object_path(AGENT_PATH, "agent")?;
         let _ = conn
             .call_method(
                 Some("org.bluez"),
@@ -542,5 +547,28 @@ impl PstnDriver for BluezHfpDriver {
             let _ = tx.send("AT+CHUP\r".to_string()).await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_dbus_object_path_accepts_constants_and_rejects_malformed_paths() {
+        let p = validate_dbus_object_path(PROFILE_PATH, "profile").expect("valid PROFILE_PATH");
+        assert_eq!(p.as_str(), "/com/agentreact/pstn/hfp_hf");
+
+        let a = validate_dbus_object_path(AGENT_PATH, "agent").expect("valid AGENT_PATH");
+        assert_eq!(a.as_str(), "/com/agentreact/pstn/agent");
+
+        let err_empty = validate_dbus_object_path("", "profile").unwrap_err();
+        assert!(err_empty.contains("invalid BlueZ profile path"));
+
+        let err_noslash = validate_dbus_object_path("org/bluez/hci0", "agent").unwrap_err();
+        assert!(err_noslash.contains("invalid BlueZ agent path"));
+
+        let err_trailing = validate_dbus_object_path("/com/agentreact/", "profile").unwrap_err();
+        assert!(err_trailing.contains("invalid BlueZ profile path"));
     }
 }

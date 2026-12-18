@@ -1,6 +1,6 @@
 //! Profile, password change, model connection probe, conversation patch, and HITL approval handlers.
 
-use super::parse_pg_uid;
+use super::{hitl_decision_error_response, parse_pg_uid};
 use crate::auth::{AuthError, Role};
 use crate::conversations::ConversationError;
 use crate::crypto::unix_now_secs;
@@ -406,18 +406,7 @@ impl GatewayApp {
                         json_string(rec.status.as_str()),
                     ),
                 ),
-                Err(PgStoreError::NotFound(m)) => {
-                    HttpResponse::error(404, "APPROVAL_NOT_FOUND", &m)
-                }
-                Err(PgStoreError::Forbidden(m)) => HttpResponse::error(403, "FORBIDDEN", &m),
-                Err(PgStoreError::InvalidStateTransition { current, target }) => {
-                    HttpResponse::error(
-                        409,
-                        "APPROVAL_ALREADY_DECIDED",
-                        &format!("cannot transition approval from {} to {}", current, target),
-                    )
-                }
-                Err(e) => HttpResponse::error(400, "APPROVAL_ERROR", &e.to_string()),
+                Err(err) => hitl_decision_error_response(err),
             }
         } else {
             HttpResponse::error(
