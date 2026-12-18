@@ -17,7 +17,7 @@ fn ensure_document_deletable(status: &str) -> Result<(), &'static str> {
 fn format_knowledge_settings_json(
     has_mineru_token: bool,
     sealed_token: Option<&str>,
-    updated_at: i64,
+    updated_at: u64,
 ) -> String {
     let updated_iso = if updated_at > 0 {
         Some(format_unix_iso(updated_at))

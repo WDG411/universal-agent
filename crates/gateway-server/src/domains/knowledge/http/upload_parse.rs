@@ -473,18 +473,18 @@ mod tests {
     #[test]
     fn recommend_chunk_params_handles_markdown_csv_and_large_binary() {
         let md = "# 一级\n内容段落\n## 二级\n更多说明\n";
-        let (s1, sz1, ov1, _) = recommend_chunk_params_from_sample(md, "markdown", md.len());
+        let (s1, sz1, ov1, _) = recommend_chunking_from_sample(md, "markdown", md.len() as i64);
         assert_eq!(s1, "parent_child_markdown");
         assert_eq!(sz1, 512);
         assert_eq!(ov1, 80);
 
         let csv = "a,b,c,d\n1,2,3,4\n5,6,7,8\n";
-        let (s2, sz2, ov2, _) = recommend_chunk_params_from_sample(csv, "csv", csv.len());
+        let (s2, sz2, ov2, _) = recommend_chunking_from_sample(csv, "csv", csv.len() as i64);
         assert_eq!(s2, "recursive_character");
         assert_eq!(sz2, 384);
         assert_eq!(ov2, 60);
 
-        let (s3, sz3, ov3, _) = recommend_chunk_params_from_sample("", "pdf", 3 * 1024 * 1024);
+        let (s3, sz3, ov3, _) = recommend_chunking_from_sample("", "pdf", 3 * 1024 * 1024);
         assert_eq!(s3, "parent_child_markdown");
         assert_eq!(sz3, 640);
         assert_eq!(ov3, 100);
