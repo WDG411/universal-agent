@@ -75,9 +75,11 @@ class PstnCallCoordinatorTest {
     }
 
     @Test
-    fun `prepare, confirmAndStartCall, toggleHumanTakeover, and sendWhisper drive full PSTN call lifecycle`() {
+    fun `prepare, confirmAndStartCall, toggleHumanTakeover, sendWhisper, and hangUpCall drive full PSTN lifecycle and archive`() {
         val server = MockWebServer()
         var whisperHttpCalls = 0
+        var hangupHttpCalls = 0
+        val archivedThreads = mutableListOf<String?>()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 return when (request.path) {
@@ -92,6 +94,10 @@ class PstnCallCoordinatorTest {
                         MockResponse().setResponseCode(204)
                     }
                     "/api/pstn/calls/takeover" -> MockResponse().setResponseCode(204)
+                    "/api/pstn/calls/hangup" -> {
+                        hangupHttpCalls += 1
+                        MockResponse().setResponseCode(204)
+                    }
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -115,6 +121,7 @@ class PstnCallCoordinatorTest {
             repository = PstnCallRepository(transport),
             observerTransport = observer,
             prefsProvider = { AppPreferences(selectedVoiceId = "local:cosyvoice2:my_voice", speechSpeed = 1.0f) },
+            onCallArchived = { tid -> archivedThreads.add(tid) },
             dispatcher = Dispatchers.IO,
         )
 
@@ -160,6 +167,20 @@ class PstnCallCoordinatorTest {
             observer.eventSink!!.invoke(PstnObserverEvent.RemoteTranscript("单号是 SF123456"))
             waitUntil { coordinator.state.value.captions.any { it.text.contains("SF123456") } }
             assertTrue(coordinator.state.value.captions.any { it.text.contains("SF123456") })
+
+            // Hang up call -> hits HTTP hangup, sends observer hangup, closes room, transitions to ended, and archives thread
+            coordinator.hangUpCall()
+            waitUntil { coordinator.state.value.callPhase == "ended" && archivedThreads.isNotEmpty() }
+            assertEquals(1, hangupHttpCalls)
+            assertEquals(listOf("user_hangup"), observer.hangups)
+            assertTrue(observer.closedCount >= 1)
+            assertFalse(coordinator.state.value.humanTakeover)
+            assertEquals(listOf("th_pstn_99"), archivedThreads)
+
+            // Dismiss ended overlay -> clears activeCallId and hides overlay
+            coordinator.dismissEndedOverlay()
+            assertEquals(null, coordinator.state.value.activeCallId)
+            assertFalse(coordinator.state.value.isCallOverlayVisible)
         } finally {
             coordinator.release()
             server.shutdown()

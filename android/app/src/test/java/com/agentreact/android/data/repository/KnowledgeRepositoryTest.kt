@@ -2,12 +2,15 @@ package com.agentreact.android.data.repository
 
 import com.agentreact.android.core.network.AuthorizedHttpTransport
 import com.agentreact.android.core.network.KnowledgeRetrievalConfig
+import com.agentreact.android.core.network.SecretTransportManager
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -203,46 +206,56 @@ class KnowledgeRepositoryTest {
     }
 
     @Test
-    fun `getKnowledgeSettings attaches X-Client-Pubkey only when includeSecret is true and retrievePreview trims query`() = runTest {
+    fun `getKnowledgeSettings attaches X-Client-Pubkey, decrypts SEC-02 mineru_token, and retrievePreview trims query`() = runTest {
         val server = MockWebServer()
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setHeader("Content-Type", "application/json")
-                .setBody("""{"has_mineru_token":true,"mineru_token":null}"""),
-        )
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setHeader("Content-Type", "application/json")
-                .setBody("""{"has_mineru_token":true,"mineru_token":null}"""),
-        )
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setHeader("Content-Type", "application/json")
-                .setBody("""[{"parent_id":"p-1","kb_id":"kb-1","doc_id":"d-1","file_name":"a.md","section_path":["一"],"content":"命中","score":0.88}]"""),
-        )
+        var lastSettingsPubkey: String? = "unset"
+        var lastRetrieveBody: String? = null
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/api/knowledge/settings" -> {
+                        val pubkey = request.getHeader(SecretTransportManager.HEADER_CLIENT_PUBKEY)
+                        lastSettingsPubkey = pubkey
+                        val body = if (pubkey != null) {
+                            val sealed = SecretTransportManager.sealEnvelopeWithSpki(pubkey, "mineru-live-token-2026")
+                            """{"has_mineru_token":true,"mineru_token":"$sealed"}"""
+                        } else {
+                            """{"has_mineru_token":true,"mineru_token":null}"""
+                        }
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody(body)
+                    }
+                    "/api/knowledge/retrieve" -> {
+                        lastRetrieveBody = request.body.readUtf8()
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody("""[{"parent_id":"p-1","kb_id":"kb-1","doc_id":"d-1","file_name":"a.md","section_path":["一"],"content":"命中","score":0.88}]""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
         server.start()
         try {
             val repo = createRepo(server)
-            repo.getKnowledgeSettings(includeSecret = false)
-            val reqNoKey = server.takeRequest(2, TimeUnit.SECONDS)
-            assertNull(reqNoKey?.getHeader("X-Client-Pubkey"))
+            val withoutSecret = repo.getKnowledgeSettings(includeSecret = false)
+            assertNull(lastSettingsPubkey)
+            assertTrue(withoutSecret.hasMineruToken)
+            assertNull(withoutSecret.mineruToken)
 
-            repo.getKnowledgeSettings(includeSecret = true)
-            val reqWithKey = server.takeRequest(2, TimeUnit.SECONDS)
-            assertNotNull(reqWithKey?.getHeader("X-Client-Pubkey"))
+            val withSecret = repo.getKnowledgeSettings(includeSecret = true)
+            assertNotNull(lastSettingsPubkey)
+            assertEquals("mineru-live-token-2026", withSecret.mineruToken)
 
             val hits = repo.retrievePreview("  混合检索  ", listOf("kb-1"), topK = 5)
             assertEquals(1, hits.size)
             assertEquals("a.md", hits[0].fileName)
             assertEquals(listOf("一"), hits[0].sectionPath)
-            val reqSearch = server.takeRequest(2, TimeUnit.SECONDS)
-            assertEquals("/api/knowledge/retrieve", reqSearch?.path)
-            val body = reqSearch?.body?.readUtf8().orEmpty()
-            assertTrue(body.contains(""""query":"混合检索""""))
-            assertTrue(body.contains(""""top_k":5"""))
+            assertTrue(lastRetrieveBody.orEmpty().contains(""""query":"混合检索""""))
+            assertTrue(lastRetrieveBody.orEmpty().contains(""""top_k":5"""))
         } finally {
             server.shutdown()
         }

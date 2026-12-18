@@ -154,4 +154,48 @@ class AppUpdateCoordinatorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `startMonitoring subscribes releaseEvents, auto downloads when enabled, and deduplicates repeat builds`() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val gateway = FakeUpdateGateway().apply {
+            checkResult = Result.success(null)
+            installLaunched = true
+        }
+        val transport = AuthorizedHttpTransport(
+            baseUrlProvider = { "https://example.test" },
+            tokenProvider = { "tok" },
+            refreshTokenProvider = { "" },
+            onTokensRefreshed = { _, _ -> },
+        )
+        val coordinator = AppUpdateCoordinator(
+            appUpdater = gateway,
+            transport = transport,
+            sseClient = SseStreamClient(transport),
+            prefsProvider = { AppPreferences(accessToken = "tok", autoDownloadUpdates = true) },
+            scope = scope,
+        )
+        try {
+            coordinator.startMonitoring()
+            Thread.sleep(60)
+
+            val incoming = sampleInfo(99999)
+            assertTrue(gateway.releaseEvents.tryEmit(incoming))
+            waitUntil { coordinator.state.value is UpdateState.ReadyToInstall }
+
+            val ready = coordinator.state.value as UpdateState.ReadyToInstall
+            assertEquals(99999, ready.info.buildNumber)
+            assertEquals(1, gateway.downloadCalls.get())
+            assertEquals(1, gateway.notifiedCount)
+
+            // Re-emitting the same or older build number must be deduplicated by handledAutoUpdateBuild
+            gateway.releaseEvents.tryEmit(incoming)
+            gateway.releaseEvents.tryEmit(sampleInfo(99998))
+            Thread.sleep(100)
+            assertEquals(1, gateway.downloadCalls.get())
+        } finally {
+            coordinator.cancelAll()
+            scope.cancel()
+        }
+    }
 }

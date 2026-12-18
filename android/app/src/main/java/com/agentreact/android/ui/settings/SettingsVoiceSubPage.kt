@@ -116,10 +116,15 @@ internal fun SettingsVoiceSubPage(
     var enrollError by remember { mutableStateOf<String?>(null) }
     var deletingVoiceId by remember { mutableStateOf<String?>(null) }
 
-    val activeVoiceId = activeSystemVoice?.id ?: activeCustomVoice?.id
-    val activeIsSystem = activeSystemVoice != null
-    val activeLoading = activeVoiceId != null && preview.loadingVoiceId == activeVoiceId
-    val activePlaying = activeVoiceId != null && preview.playingVoiceId == activeVoiceId
+    val selectionState = resolveActiveVoiceSelection(
+        activeSystemVoice = activeSystemVoice,
+        activeCustomVoice = activeCustomVoice,
+        preview = preview,
+    )
+    val activeVoiceId = selectionState.activeVoiceId
+    val activeIsSystem = selectionState.isSystem
+    val activeLoading = selectionState.isLoading
+    val activePlaying = selectionState.isPlaying
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -537,11 +542,12 @@ private fun CustomPreviewTextCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = when {
-                        activePlaying -> "正在以 ${"%.1f".format(draftSpeechSpeed)}x 语速试听..."
-                        activeLoading -> "正在合成试听音频..."
-                        else -> "当前：$activeVoiceLabel · ${"%.1f".format(draftSpeechSpeed)}x"
-                    },
+                    text = formatCustomPreviewStatusLabel(
+                        activeVoiceLabel = activeVoiceLabel,
+                        draftSpeechSpeed = draftSpeechSpeed,
+                        activeLoading = activeLoading,
+                        activePlaying = activePlaying,
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -574,4 +580,58 @@ private fun CustomPreviewTextCard(
             }
         }
     }
+}
+
+internal data class ActiveVoiceSelectionState(
+    val activeVoiceId: String?,
+    val isSystem: Boolean,
+    val isLoading: Boolean,
+    val isPlaying: Boolean,
+)
+
+internal enum class VoicePreviewToggleAction {
+    NONE,
+    START,
+    STOP,
+}
+
+internal fun resolveActiveVoiceSelection(
+    activeSystemVoice: VoiceModelOption?,
+    activeCustomVoice: VoiceProfile?,
+    preview: VoicePreviewUiState,
+): ActiveVoiceSelectionState {
+    val activeVoiceId = activeSystemVoice?.id ?: activeCustomVoice?.id
+    val isSystem = activeSystemVoice != null
+    return ActiveVoiceSelectionState(
+        activeVoiceId = activeVoiceId,
+        isSystem = isSystem,
+        isLoading = activeVoiceId != null && preview.loadingVoiceId == activeVoiceId,
+        isPlaying = activeVoiceId != null && preview.playingVoiceId == activeVoiceId,
+    )
+}
+
+internal fun resolveVoicePreviewToggleAction(
+    targetVoiceId: String?,
+    preview: VoicePreviewUiState,
+): VoicePreviewToggleAction {
+    if (targetVoiceId.isNullOrBlank()) return VoicePreviewToggleAction.NONE
+    return if (preview.loadingVoiceId == targetVoiceId || preview.playingVoiceId == targetVoiceId) {
+        VoicePreviewToggleAction.STOP
+    } else {
+        VoicePreviewToggleAction.START
+    }
+}
+
+internal fun clampCustomPreviewInput(current: String, incoming: String, maxChars: Int = 120): String =
+    if (incoming.length <= maxChars) incoming else current
+
+internal fun formatCustomPreviewStatusLabel(
+    activeVoiceLabel: String,
+    draftSpeechSpeed: Float,
+    activeLoading: Boolean,
+    activePlaying: Boolean,
+): String = when {
+    activePlaying -> "正在以 ${"%.1f".format(draftSpeechSpeed)}x 语速试听..."
+    activeLoading -> "正在合成试听音频..."
+    else -> "当前：$activeVoiceLabel · ${"%.1f".format(draftSpeechSpeed)}x"
 }
