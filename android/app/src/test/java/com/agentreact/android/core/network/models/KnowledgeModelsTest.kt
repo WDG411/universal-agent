@@ -23,9 +23,9 @@ class KnowledgeModelsTest {
         val cfg = KnowledgeRetrievalConfig()
         assertEquals("parent_child_markdown", cfg.chunkStrategy)
         assertEquals(500, cfg.childChunkSize)
-        assertEquals(80, cfg.childChunkOverlap)
+        assertEquals(50, cfg.childChunkOverlap)
         assertTrue(cfg.hybridBm25)
-        assertFalse(cfg.rerankEnabled)
+        assertTrue(cfg.rerankEnabled)
         assertEquals(5, cfg.topK)
         assertEquals("single", cfg.queryStrategy)
 

@@ -66,7 +66,8 @@ class KnowledgeViewModelTest {
         server.start()
         try {
             var refreshCount = 0
-            val vm = buildVm(server, TestScope(StandardTestDispatcher(testScheduler))) { refreshCount += 1 }
+            val vmScope = TestScope(StandardTestDispatcher(testScheduler))
+            val vm = buildVm(server, vmScope) { refreshCount += 1 }
             vm.uploadFiles(
                 kbId = "kb-1",
                 fileLoaders = listOf(
@@ -74,8 +75,12 @@ class KnowledgeViewModelTest {
                     { ResolvedUploadFile("empty.md", "text/markdown", ByteArray(0)) },
                 ),
             )
-            // Drive VM scope
-            advanceUntilIdle()
+            val deadline = System.currentTimeMillis() + 3000
+            vmScope.advanceUntilIdle()
+            while ((vm.state.value.action.busy || refreshCount == 0) && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20)
+                vmScope.advanceUntilIdle()
+            }
             // Ensure requests only hit /document-upload and NEVER /document-ingest
             val req1 = server.takeRequest(2, TimeUnit.SECONDS)
             val req2 = server.takeRequest(2, TimeUnit.SECONDS)
@@ -147,12 +152,22 @@ class KnowledgeViewModelTest {
 
             vm.ingestOrRetryDocument(KnowledgeDocumentItem(docId = "d-up", name = "a.md", status = "uploaded"))
             vmScope.advanceUntilIdle()
+            val d1 = System.currentTimeMillis() + 3000
+            while ((vm.state.value.action.busy || vm.state.value.action.transientNotice == null) && System.currentTimeMillis() < d1) {
+                Thread.sleep(20)
+                vmScope.advanceUntilIdle()
+            }
             val req1 = server.takeRequest(2, TimeUnit.SECONDS)
             assertEquals("/api/knowledge/document-ingest", req1?.path)
             assertEquals("已提交「a.md」后台入库", vm.state.value.action.transientNotice)
 
             vm.ingestOrRetryDocument(KnowledgeDocumentItem(docId = "d-fail", name = "b.pdf", status = "failed"))
             vmScope.advanceUntilIdle()
+            val d2 = System.currentTimeMillis() + 3000
+            while (vm.state.value.action.busy && System.currentTimeMillis() < d2) {
+                Thread.sleep(20)
+                vmScope.advanceUntilIdle()
+            }
             val req2 = server.takeRequest(2, TimeUnit.SECONDS)
             assertEquals("/api/knowledge/document-retry", req2?.path)
         } finally {
