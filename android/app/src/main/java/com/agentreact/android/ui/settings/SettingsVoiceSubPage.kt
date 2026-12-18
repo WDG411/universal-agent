@@ -1,6 +1,7 @@
 package com.agentreact.android.ui.settings
 
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +34,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -242,49 +244,6 @@ internal fun SettingsVoiceSubPage(
             }
         }
 
-        if (showEnrollDialog) {
-            VoiceEnrollDialog(
-                busy = enrolling,
-                errorMessage = enrollError,
-                onDismiss = {
-                    if (!enrolling) {
-                        showEnrollDialog = false
-                        enrollError = null
-                    }
-                },
-                onSubmit = { voiceName, refText, audioUri ->
-                    enrolling = true
-                    enrollError = null
-                    uiScope.launch {
-                        runCatching { mediaRepo.readUploadFile(audioUri) }
-                            .onSuccess { file ->
-                                onEnrollVoice(
-                                    voiceName,
-                                    refText,
-                                    file.fileName,
-                                    file.mimeType,
-                                    file.bytes,
-                                    {
-                                        enrolling = false
-                                        showEnrollDialog = false
-                                        enrollError = null
-                                        appFeedback?.showSuccess("已新增克隆音色「$voiceName」")
-                                    },
-                                    { err ->
-                                        enrolling = false
-                                        enrollError = err
-                                    },
-                                )
-                            }
-                            .onFailure { err ->
-                                enrolling = false
-                                enrollError = err.message ?: "读取音频文件失败"
-                            }
-                    }
-                },
-            )
-        }
-
         // Card 2: 自定义语句试听
         item {
             CustomPreviewTextCard(
@@ -310,6 +269,49 @@ internal fun SettingsVoiceSubPage(
                 },
             )
         }
+    }
+
+    if (showEnrollDialog) {
+        VoiceEnrollDialog(
+            busy = enrolling,
+            errorMessage = enrollError,
+            onDismiss = {
+                if (!enrolling) {
+                    showEnrollDialog = false
+                    enrollError = null
+                }
+            },
+            onSubmit = { voiceName, refText, audioUri ->
+                enrolling = true
+                enrollError = null
+                uiScope.launch {
+                    runCatching { mediaRepo.readUploadFile(audioUri) }
+                        .onSuccess { file ->
+                            onEnrollVoice(
+                                voiceName,
+                                refText,
+                                file.fileName,
+                                file.mimeType,
+                                file.bytes,
+                                {
+                                    enrolling = false
+                                    showEnrollDialog = false
+                                    enrollError = null
+                                    appFeedback?.showSuccess("已新增克隆音色「$voiceName」")
+                                },
+                                { err ->
+                                    enrolling = false
+                                    enrollError = err
+                                },
+                            )
+                        }
+                        .onFailure { err ->
+                            enrolling = false
+                            enrollError = err.message ?: "读取音频文件失败"
+                        }
+                }
+            },
+        )
     }
 }
 

@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - 暴露单一 `StateFlow<UpdateState>`，使用 [AtomicBoolean] 抢先占位杜绝并发启动双下载。
  */
 class AppUpdateCoordinator(
-    private val appUpdater: AppUpdater,
+    private val appUpdater: AppUpdateGateway,
     private val transport: AuthorizedHttpTransport,
     private val sseClient: SseStreamClient,
     private val prefsProvider: () -> AppPreferences,

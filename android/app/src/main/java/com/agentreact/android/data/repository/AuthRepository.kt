@@ -28,10 +28,27 @@ import java.util.concurrent.TimeUnit
  */
 class AuthRepository(
     private val transport: AuthorizedHttpTransport,
-    private val prefsStore: PreferencesStore,
+    private val saveSession: suspend (token: String, username: String, refreshToken: String) -> Unit,
+    private val updateStoredUsername: suspend (String) -> Unit,
+    private val clearStoredSession: suspend () -> Unit,
     private val onLivePrefsUpdated: ((AppPreferences) -> AppPreferences) -> Unit,
     private val currentPrefsProvider: () -> AppPreferences,
 ) {
+    constructor(
+        transport: AuthorizedHttpTransport,
+        prefsStore: PreferencesStore,
+        onLivePrefsUpdated: ((AppPreferences) -> AppPreferences) -> Unit,
+        currentPrefsProvider: () -> AppPreferences,
+    ) : this(
+        transport = transport,
+        saveSession = { token, username, refreshToken ->
+            prefsStore.saveSession(token = token, username = username, refreshToken = refreshToken)
+        },
+        updateStoredUsername = { username -> prefsStore.updateUsername(username) },
+        clearStoredSession = { prefsStore.clearSession() },
+        onLivePrefsUpdated = onLivePrefsUpdated,
+        currentPrefsProvider = currentPrefsProvider,
+    )
     suspend fun login(
         username: String,
         password: String,
@@ -63,10 +80,10 @@ class AuthRepository(
                 username = resolvedName,
             )
         }
-        prefsStore.saveSession(
-            token = session.response.accessToken,
-            username = resolvedName,
-            refreshToken = session.refreshToken,
+        saveSession(
+            session.response.accessToken,
+            resolvedName,
+            session.refreshToken,
         )
         return session
     }
@@ -137,10 +154,10 @@ class AuthRepository(
                     username = resolvedName,
                 )
             }
-            prefsStore.saveSession(
-                token = session.response.accessToken,
-                username = resolvedName,
-                refreshToken = session.refreshToken,
+            saveSession(
+                session.response.accessToken,
+                resolvedName,
+                session.refreshToken,
             )
         }
         return session
@@ -156,7 +173,7 @@ class AuthRepository(
         )
         val resolvedName = updated.username.ifBlank { trimmed }
         onLivePrefsUpdated { it.copy(username = resolvedName) }
-        prefsStore.updateUsername(resolvedName)
+        updateStoredUsername(resolvedName)
         return updated
     }
 
@@ -198,6 +215,6 @@ class AuthRepository(
 
     suspend fun clearSession() {
         onLivePrefsUpdated { it.copy(accessToken = "", refreshToken = "") }
-        prefsStore.clearSession()
+        clearStoredSession()
     }
 }

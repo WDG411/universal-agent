@@ -117,12 +117,65 @@ sealed interface UpdateState {
     data class Error(val message: String) : UpdateState
 }
 
-class AppUpdater(private val context: Context) {
+interface AppUpdateGateway {
+    suspend fun checkForUpdate(transport: AuthorizedHttpTransport? = null): Result<UpdateInfo?>
+    fun subscribeReleaseEvents(
+        transport: AuthorizedHttpTransport,
+        sseClient: SseStreamClient,
+    ): Flow<UpdateInfo>
+    suspend fun downloadApk(
+        info: UpdateInfo,
+        onProgress: (progress: Float, downloadedBytes: Long) -> Unit,
+    ): Result<File>
+    fun showUpdateReadyNotification(info: UpdateInfo, apkFile: File)
+    fun installApk(apkFile: File): Boolean
+}
+
+class AppUpdater(private val context: Context) : AppUpdateGateway {
 
     companion object {
         private val SHA256_REGEX = Regex("""sha256\*{0,2}[:：\s`]+([0-9a-fA-F]{64})""", RegexOption.IGNORE_CASE)
         private val BUILD_NUMBER_REGEX = Regex("""#(\d+)""")
         private val VERSION_CODE_REGEX = Regex("""versionCode[:：\s]+(\d+)""", RegexOption.IGNORE_CASE)
+
+        internal fun isTrustedInitialApkUrl(url: String): Boolean {
+            val parsed = url.trim().toHttpUrlOrNull() ?: return false
+            return parsed.scheme == "https" &&
+                parsed.host.equals("github.com", ignoreCase = true) &&
+                parsed.encodedPath.startsWith(EXPECTED_GITHUB_DOWNLOAD_PREFIX)
+        }
+
+        internal fun isTrustedRedirectUrl(url: String): Boolean {
+            val parsed = url.trim().toHttpUrlOrNull() ?: return false
+            if (parsed.scheme != "https") return false
+            val host = parsed.host.lowercase()
+            if (host !in ALLOWED_REDIRECT_HOSTS) return false
+            if (host == "github.com" && !parsed.encodedPath.startsWith(EXPECTED_GITHUB_REPO_PREFIX)) {
+                return false
+            }
+            return true
+        }
+
+        internal fun parseExpectedSha256(notes: String): String? =
+            SHA256_REGEX.find(notes)?.groupValues?.getOrNull(1)?.lowercase()
+
+        internal fun toUpdateInfoOrNull(
+            release: BackendAndroidRelease,
+            currentVersionCode: Int = BuildConfig.VERSION_CODE,
+        ): UpdateInfo? {
+            if (release.buildNumber <= currentVersionCode || !isTrustedInitialApkUrl(release.apkUrl)) return null
+            return UpdateInfo(
+                buildNumber = release.buildNumber,
+                versionName = release.versionName.ifBlank { "0.1.${release.buildNumber}" },
+                title = release.title.ifBlank { "Build #${release.buildNumber}" },
+                notes = release.notes.trim(),
+                apkUrl = release.apkUrl,
+                apkSizeBytes = release.apkSizeBytes,
+                publishedAt = release.publishedAt,
+                sha256 = release.sha256.trim().lowercase(),
+                mandatory = release.mandatory || release.forceUpdate,
+            )
+        }
     }
 
     private val json = Json {
@@ -281,7 +334,7 @@ class AppUpdater(private val context: Context) {
      * - 后端返回有效版本且当前已是最新时，直接返回 `Result.success(null)`，绝不回落 GitHub 匿名 API 触发限流 403；
      * - 仅在后端未缓存或网络不可达时回退到 GitHub Releases API。
      */
-    suspend fun checkForUpdate(transport: AuthorizedHttpTransport? = null): Result<UpdateInfo?> =
+    override suspend fun checkForUpdate(transport: AuthorizedHttpTransport?): Result<UpdateInfo?> =
         withContext(Dispatchers.IO) {
             if (transport != null) {
                 val outcome = runCatchingCancellable {
@@ -356,7 +409,7 @@ class AppUpdater(private val context: Context) {
      * 复用统一 [SseStreamClient] 订阅后端 `/api/app/android-release/events` SSE 长连接，
      * GitHub Actions 构建完成后秒级收到新版本通知。
      */
-    fun subscribeReleaseEvents(
+    override fun subscribeReleaseEvents(
         transport: AuthorizedHttpTransport,
         sseClient: SseStreamClient,
     ): Flow<UpdateInfo> = sseClient.subscribeWithBackoff(
@@ -375,7 +428,7 @@ class AppUpdater(private val context: Context) {
         }.getOrNull()
     }
 
-    suspend fun downloadApk(
+    override suspend fun downloadApk(
         info: UpdateInfo,
         onProgress: (progress: Float, downloadedBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
@@ -457,7 +510,7 @@ class AppUpdater(private val context: Context) {
     /**
      * 发送系统通知栏提醒，点击通知直接拉起系统安装器安装已下载好的 APK。
      */
-    fun showUpdateReadyNotification(info: UpdateInfo, apkFile: File) {
+    override fun showUpdateReadyNotification(info: UpdateInfo, apkFile: File) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -508,7 +561,7 @@ class AppUpdater(private val context: Context) {
      * Triggers Android system installer for the downloaded APK.
      * Returns true if installer launched, false if user was redirected to grant unknown-sources permission first.
      */
-    fun installApk(apkFile: File): Boolean {
+    override fun installApk(apkFile: File): Boolean {
         if (!context.packageManager.canRequestPackageInstalls()) {
             val settingsIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,

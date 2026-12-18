@@ -1,9 +1,10 @@
 package com.agentreact.android.ui.settings
 
-import com.agentreact.android.core.audio.VoicePreviewPlayer
+import com.agentreact.android.core.audio.VoicePreviewAudioPlayer
 import com.agentreact.android.core.network.AppPreferences
 import com.agentreact.android.data.repository.VoiceConfigRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,9 +26,10 @@ data class VoicePreviewUiState(
  */
 class VoicePreviewController(
     private val voiceConfigRepository: VoiceConfigRepository,
-    private val previewPlayer: VoicePreviewPlayer,
+    private val previewPlayer: VoicePreviewAudioPlayer,
     private val prefsProvider: () -> AppPreferences,
     private val scope: CoroutineScope,
+    private val callbackDispatcher: CoroutineDispatcher = Dispatchers.Main,
 ) {
     private val _state = MutableStateFlow(VoicePreviewUiState())
     val state: StateFlow<VoicePreviewUiState> = _state.asStateFlow()
@@ -51,14 +53,14 @@ class VoicePreviewController(
                     bytes = bytes,
                     mediaType = mediaType,
                     onFinished = {
-                        scope.launch(Dispatchers.Main) {
+                        scope.launch(callbackDispatcher) {
                             _state.update { cur ->
                                 if (cur.playingVoiceId == voiceId) cur.copy(playingVoiceId = null) else cur
                             }
                         }
                     },
                     onError = { msg ->
-                        scope.launch(Dispatchers.Main) {
+                        scope.launch(callbackDispatcher) {
                             _state.update { cur ->
                                 cur.copy(playingVoiceId = null, error = msg)
                             }

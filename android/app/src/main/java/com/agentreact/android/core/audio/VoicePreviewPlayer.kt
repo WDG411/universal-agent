@@ -11,17 +11,28 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
+interface VoicePreviewAudioPlayer {
+    fun play(
+        bytes: ByteArray,
+        mediaType: String,
+        onFinished: () -> Unit,
+        onError: (String) -> Unit,
+    )
+    fun stop()
+    fun release()
+}
+
 /**
  * 音色试听专用播放器（走正常媒体通道 USAGE_MEDIA，文件写入、prepare 与释放均在 IO 线程执行）。
  */
-class VoicePreviewPlayer(private val context: Context) {
+class VoicePreviewPlayer(private val context: Context) : VoicePreviewAudioPlayer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
     private val playGen = AtomicLong(0L)
     private var mediaPlayer: MediaPlayer? = null
     private var activeTempFile: File? = null
 
-    fun play(
+    override fun play(
         bytes: ByteArray,
         mediaType: String,
         onFinished: () -> Unit,
@@ -116,7 +127,7 @@ class VoicePreviewPlayer(private val context: Context) {
         }
     }
 
-    fun stop() {
+    override fun stop() {
         val stopGen = playGen.incrementAndGet()
         scope.launch {
             synchronized(lock) {
@@ -127,7 +138,7 @@ class VoicePreviewPlayer(private val context: Context) {
         }
     }
 
-    fun release() {
+    override fun release() {
         playGen.incrementAndGet()
         scope.cancel()
         synchronized(lock) { releaseLocked() }

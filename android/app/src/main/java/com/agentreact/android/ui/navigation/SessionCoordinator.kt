@@ -52,7 +52,7 @@ data class SessionUiState(
  */
 class SessionCoordinator(
     private val transport: AuthorizedHttpTransport,
-    private val prefsStore: PreferencesStore,
+    private val pruneSelectedModels: suspend (Map<String, Set<String>>) -> Unit,
     private val authRepository: AuthRepository,
     private val knowledgeRepository: KnowledgeRepository,
     private val modelConsoleRepository: ModelConsoleRepository,
@@ -63,6 +63,31 @@ class SessionCoordinator(
     private val onAfterLoginSuccess: () -> Unit,
     private val onSessionCleared: () -> Unit,
 ) {
+    constructor(
+        transport: AuthorizedHttpTransport,
+        prefsStore: PreferencesStore,
+        authRepository: AuthRepository,
+        knowledgeRepository: KnowledgeRepository,
+        modelConsoleRepository: ModelConsoleRepository,
+        adminConsoleRepository: AdminConsoleRepository,
+        voiceConfigRepository: VoiceConfigRepository,
+        prefsProvider: () -> AppPreferences,
+        scope: CoroutineScope,
+        onAfterLoginSuccess: () -> Unit,
+        onSessionCleared: () -> Unit,
+    ) : this(
+        transport = transport,
+        pruneSelectedModels = { valid -> prefsStore.pruneSelectedModels(valid) },
+        authRepository = authRepository,
+        knowledgeRepository = knowledgeRepository,
+        modelConsoleRepository = modelConsoleRepository,
+        adminConsoleRepository = adminConsoleRepository,
+        voiceConfigRepository = voiceConfigRepository,
+        prefsProvider = prefsProvider,
+        scope = scope,
+        onAfterLoginSuccess = onAfterLoginSuccess,
+        onSessionCleared = onSessionCleared,
+    )
     private val _state = MutableStateFlow(SessionUiState())
     val state: StateFlow<SessionUiState> = _state.asStateFlow()
 
@@ -293,7 +318,7 @@ class SessionCoordinator(
             .onSuccess { catalog ->
                 _state.update { it.copy(modelCatalog = catalog) }
                 val validByRole = catalog.roleOptions.associate { it.role to it.models.toSet() }
-                runCatching { prefsStore.pruneSelectedModels(validByRole) }
+                runCatching { pruneSelectedModels(validByRole) }
             }
     }
 
