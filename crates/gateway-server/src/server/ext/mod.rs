@@ -2,12 +2,42 @@
 //! and SSRF guard in `crate::infra::ssrf`.
 
 mod announcements_settings;
+mod knowledge_ext;
 mod knowledge_voice;
 mod profile_models;
 
 use crate::http::{format_unix_iso, HttpResponse};
-use crate::json::{json_opt_string, json_string};
+use crate::json::{json_opt_string, json_string, JsonValue};
 use crate::modules::{console_pg, conversations_pg::PgStoreError, knowledge_pg};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SettingsTokenUpdate {
+    Set(String),
+    Clear,
+    Keep,
+}
+
+/// Resolves `POST /api/knowledge/settings` token mutation intent:
+/// - `clear_mineru_token: true` => `Clear`
+/// - `mineru_token: "<non-blank>"` => `Set(trimmed)`
+/// - `mineru_token: ""` (or whitespace string) => `Clear` (Web client clear convention)
+/// - `{}` or `{"clear_mineru_token": false}` without `mineru_token` => `Keep` (never silently wipe)
+pub(crate) fn resolve_settings_token_update(json: &JsonValue) -> SettingsTokenUpdate {
+    if json.get_bool("clear_mineru_token") == Some(true) {
+        return SettingsTokenUpdate::Clear;
+    }
+    match json.get("mineru_token") {
+        Some(JsonValue::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                SettingsTokenUpdate::Clear
+            } else {
+                SettingsTokenUpdate::Set(trimmed.to_string())
+            }
+        }
+        _ => SettingsTokenUpdate::Keep,
+    }
+}
 
 pub(crate) fn hitl_decision_error_response(err: PgStoreError) -> HttpResponse {
     match err {
@@ -122,5 +152,39 @@ mod tests {
         let err_alpha = parse_pg_uid("user_abc").unwrap_err();
         assert_eq!(err_alpha.status, 400);
         assert!(err_alpha.body.contains("INVALID_USER_ID"));
+    }
+
+    #[test]
+    fn resolve_settings_token_update_preserves_token_on_empty_or_false_clear_payload() {
+        use crate::json::parse_json;
+
+        assert_eq!(
+            resolve_settings_token_update(&parse_json("{}").unwrap()),
+            SettingsTokenUpdate::Keep
+        );
+        assert_eq!(
+            resolve_settings_token_update(&parse_json(r#"{"clear_mineru_token":false}"#).unwrap()),
+            SettingsTokenUpdate::Keep
+        );
+        assert_eq!(
+            resolve_settings_token_update(
+                &parse_json(r#"{"mineru_token":null,"clear_mineru_token":false}"#).unwrap()
+            ),
+            SettingsTokenUpdate::Keep
+        );
+        assert_eq!(
+            resolve_settings_token_update(&parse_json(r#"{"clear_mineru_token":true}"#).unwrap()),
+            SettingsTokenUpdate::Clear
+        );
+        assert_eq!(
+            resolve_settings_token_update(&parse_json(r#"{"mineru_token":"   "}"#).unwrap()),
+            SettingsTokenUpdate::Clear
+        );
+        assert_eq!(
+            resolve_settings_token_update(
+                &parse_json(r#"{"mineru_token":"  sk-mineru-123  "}"#).unwrap()
+            ),
+            SettingsTokenUpdate::Set("sk-mineru-123".to_string())
+        );
     }
 }

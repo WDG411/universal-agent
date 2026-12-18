@@ -4,8 +4,11 @@ mod query_filter;
 mod rerank;
 mod retrieve;
 mod upload;
+mod upload_parse;
+#[cfg(test)]
+mod upload_tests;
 
-pub(crate) use upload::{extract_multipart_boundary, parse_multipart_form_data};
+pub(crate) use upload_parse::{extract_multipart_boundary, parse_multipart_form_data};
 pub(crate) use query_filter::{filter_enabled_dense_candidates, maybe_expand_retrieval_query};
 pub(crate) use rerank::{
     extract_kb_retrieval_options, fuse_candidates_rrf, maybe_rerank_candidates,
@@ -33,12 +36,12 @@ fn build_kb_config_json(kb: &knowledge_pg::KnowledgeBaseRecord) -> String {
     let hybrid_bm25 = parsed.get_bool("hybrid_bm25").unwrap_or(true);
     let rerank_enabled = parsed
         .get_bool("rerank_enabled")
-        .unwrap_or(kb.rerank_model.is_some());
+        .unwrap_or(kb.rerank_model.as_deref().is_some_and(|s| !s.trim().is_empty()));
     let rerank_model = parsed
         .get_str("rerank_model")
         .or_else(|| kb.rerank_model.as_deref())
         .unwrap_or("");
-    let top_k = parsed.get_u64("top_k").unwrap_or(5);
+    let top_k = parsed.get_u64("top_k").unwrap_or(5).clamp(1, 20);
     let query_strategy = parsed.get_str("query_strategy").unwrap_or("single");
     format!(
         r#"{{"embedding_model":{},"chunk_strategy":{},"child_chunk_size":{},"child_chunk_overlap":{},"hybrid_bm25":{},"rerank_enabled":{},"rerank_model":{},"top_k":{},"query_strategy":{}}}"#,
@@ -225,6 +228,9 @@ impl GatewayApp {
             Some(v) if v.as_object().is_some() => v,
             _ => return HttpResponse::error(400, "INVALID_CONFIG", "config object is required"),
         };
+        if let Err(msg) = knowledge_pg::validate_kb_retrieval_config(cfg_val) {
+            return HttpResponse::error(400, "INVALID_CHUNKING_CONFIG", &msg);
+        }
         if kb_id.is_empty() {
             return HttpResponse::error(400, "INVALID_KB", "kb_id is required");
         }
@@ -328,11 +334,10 @@ impl GatewayApp {
             Ok(v) => v,
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
         };
-        let doc_id = json.get_str("doc_id").unwrap_or("").trim();
-        let enabled = json.get_bool("enabled").unwrap_or(true);
-        if doc_id.is_empty() {
-            return HttpResponse::error(400, "INVALID_DOC", "doc_id is required");
-        }
+        let (doc_id, enabled) = match parse_toggle_doc_request(&json) {
+            Ok(parsed) => parsed,
+            Err(msg) => return HttpResponse::error(400, "INVALID_DOC", msg),
+        };
         let pg = match self.pg.as_ref() {
             Some(p) => p,
             None => return HttpResponse::error(503, "DB_REQUIRED", "PostgreSQL is required"),
@@ -354,7 +359,7 @@ impl GatewayApp {
             Ok(_) => {}
             Err(e) => return HttpResponse::error(400, "DOC_TOGGLE_FAILED", &e),
         }
-        match Self::fetch_owned_document(pg, uid, doc_id).await {
+        match Self::fetch_owned_document(pg, uid, &doc_id).await {
             Ok(Some(doc)) => HttpResponse::json(200, aligned_doc_dto_json(&doc)),
             Ok(None) => HttpResponse::error(404, "NOT_FOUND", "document not found"),
             Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
@@ -387,24 +392,62 @@ impl GatewayApp {
             Ok(None) => return HttpResponse::error(404, "NOT_FOUND", "document not found"),
             Err(e) => return HttpResponse::error(500, "DB_ERROR", &e),
         };
-        match knowledge_pg::delete_document(pg, uid, &doc.kb_id, &doc.id).await {
-            Ok(true) => {
-                self.enqueue_resource_cleanup_outbox(
-                    &format!("cleanup:doc:{}", doc.id),
-                    if doc.storage_path.trim().is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![doc.storage_path.clone()]
-                    },
-                    Some(doc.id.clone()),
-                    Some(doc.kb_id.clone()),
-                )
-                .await;
-                HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string())
-            }
-            Ok(false) => HttpResponse::error(404, "NOT_FOUND", "document not found"),
-            Err(e) => HttpResponse::error(400, "DOC_DELETE_FAILED", &e),
+        if doc.status == "processing" {
+            return HttpResponse::error(
+                409,
+                "DOCUMENT_PROCESSING",
+                "文档正在入库处理中，请等待完成或失败后再删除",
+            );
         }
+        let event_key = format!("cleanup:doc:{}", doc.id);
+        let object_keys = if doc.storage_path.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![doc.storage_path.clone()]
+        };
+        let cleanup_json = self.build_resource_cleanup_payload_json(
+            &event_key,
+            object_keys,
+            Some(doc.id.clone()),
+            Some(doc.kb_id.clone()),
+        );
+        match knowledge_pg::delete_document_with_outbox(
+            pg,
+            uid,
+            &doc.kb_id,
+            &doc.id,
+            Some((
+                &event_key,
+                crate::infra::rabbitmq_worker::QUEUE_RESOURCE_CLEANUP,
+                &cleanup_json,
+            )),
+        )
+        .await
+        {
+            Ok(true) => HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string()),
+            Ok(false) => HttpResponse::error(404, "NOT_FOUND", "document not found"),
+            Err(e) => HttpResponse::error(500, "DOC_DELETE_FAILED", &e),
+        }
+    }
+
+    pub(crate) fn build_resource_cleanup_payload_json(
+        &self,
+        event_key: &str,
+        object_keys: Vec<String>,
+        doc_id: Option<String>,
+        kb_id: Option<String>,
+    ) -> String {
+        let payload = crate::infra::rabbitmq_worker::ResourceCleanupPayload {
+            event_key: event_key.to_string(),
+            bucket: Some(self.config.minio_knowledge_bucket.clone()),
+            object_keys,
+            milvus_collection: Some(
+                crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION.to_string(),
+            ),
+            doc_id,
+            kb_id,
+        };
+        serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
     }
 
     pub(crate) async fn enqueue_resource_cleanup_outbox(
@@ -415,57 +458,66 @@ impl GatewayApp {
         kb_id: Option<String>,
     ) {
         if let Some(ref outbox) = self.outbox {
-            let payload = crate::infra::rabbitmq_worker::ResourceCleanupPayload {
-                event_key: event_key.to_string(),
-                bucket: Some(self.config.minio_knowledge_bucket.clone()),
-                object_keys,
-                milvus_collection: Some(
-                    crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION.to_string(),
-                ),
-                doc_id,
-                kb_id,
-            };
-            if let Ok(json_str) = serde_json::to_string(&payload) {
-                let _ = outbox
-                    .enqueue_event(
-                        event_key,
-                        crate::infra::rabbitmq_worker::QUEUE_RESOURCE_CLEANUP,
-                        &json_str,
-                    )
-                    .await;
-            }
+            let json_str =
+                self.build_resource_cleanup_payload_json(event_key, object_keys, doc_id, kb_id);
+            let _ = outbox
+                .enqueue_event(
+                    event_key,
+                    crate::infra::rabbitmq_worker::QUEUE_RESOURCE_CLEANUP,
+                    &json_str,
+                )
+                .await;
         }
     }
+}
 
-    pub(crate) async fn enqueue_knowledge_ingest_outbox(
-        &self,
-        uid: i64,
-        doc: &knowledge_pg::KnowledgeDocumentRecord,
-        embedding_model: &str,
-    ) {
-        if let Some(ref outbox) = self.outbox {
-            let now = crate::crypto::unix_now_secs();
-            let event_key = format!("ingest:{}:{}", doc.id, now);
-            let payload = crate::infra::rabbitmq_worker::KnowledgeIngestPayload {
-                event_key: event_key.clone(),
-                user_id: uid,
-                kb_id: doc.kb_id.clone(),
-                doc_id: doc.id.clone(),
-                bucket: self.config.minio_knowledge_bucket.clone(),
-                object_key: doc.storage_path.clone(),
-                file_name: doc.file_name.clone(),
-                mime_type: doc.file_type.clone(),
-                embedding_model: embedding_model.to_string(),
-            };
-            if let Ok(json_str) = serde_json::to_string(&payload) {
-                let _ = outbox
-                    .enqueue_event(
-                        &event_key,
-                        crate::infra::rabbitmq_worker::QUEUE_KNOWLEDGE_INGEST,
-                        &json_str,
-                    )
-                    .await;
-            }
-        }
+pub(crate) fn parse_toggle_doc_request(json: &JsonValue) -> Result<(String, bool), &'static str> {
+    let doc_id = json.get_str("doc_id").unwrap_or("").trim();
+    if doc_id.is_empty() {
+        return Err("doc_id is required");
+    }
+    let Some(enabled) = json.get_bool("enabled") else {
+        return Err("enabled boolean is required");
+    };
+    Ok((doc_id.to_string(), enabled))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_toggle_doc_request_requires_doc_id_and_explicit_boolean_enabled() {
+        let ok_false = parse_json(r#"{"doc_id":" d-1 ","enabled":false}"#).unwrap();
+        assert_eq!(parse_toggle_doc_request(&ok_false), Ok(("d-1".to_string(), false)));
+
+        let missing_enabled = parse_json(r#"{"doc_id":"d-1"}"#).unwrap();
+        assert!(parse_toggle_doc_request(&missing_enabled).is_err());
+
+        let string_enabled = parse_json(r#"{"doc_id":"d-1","enabled":"false"}"#).unwrap();
+        assert!(parse_toggle_doc_request(&string_enabled).is_err());
+
+        let blank_id = parse_json(r#"{"doc_id":"   ","enabled":true}"#).unwrap();
+        assert!(parse_toggle_doc_request(&blank_id).is_err());
+    }
+
+    #[test]
+    fn build_kb_config_json_handles_empty_rerank_model_and_defaults_top_k_to_5() {
+        let kb = knowledge_pg::KnowledgeBaseRecord {
+            id: "kb-1".to_string(),
+            user_id: 7,
+            name: "Spec".to_string(),
+            description: "Desc".to_string(),
+            embedding_model: "text-embedding-v3".to_string(),
+            config_json: r#"{"rerank_model":""}"#.to_string(),
+            rerank_model: Some("   ".to_string()),
+            created_at: 100,
+            updated_at: 200,
+        };
+        let parsed = parse_json(&build_kb_config_json(&kb)).unwrap();
+        assert_eq!(parsed.get_bool("rerank_enabled"), Some(false));
+        assert_eq!(parsed.get_u64("top_k"), Some(5));
+        assert_eq!(parsed.get_str("embedding_model"), Some("text-embedding-v3"));
+        assert_eq!(parsed.get_str("query_strategy"), Some("single"));
     }
 }

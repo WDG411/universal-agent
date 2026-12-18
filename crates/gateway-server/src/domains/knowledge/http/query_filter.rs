@@ -23,9 +23,35 @@ fn expansion_http_client() -> &'static reqwest::Client {
     })
 }
 
+/// Pure filter applying the PG-verified `doc_id -> file_name` allowlist (`enabled = true AND status = 'ready'`).
+pub(crate) fn apply_enabled_doc_filter(
+    candidates: Vec<RetrievalCandidate>,
+    enabled_ready_map: &HashMap<String, String>,
+) -> Vec<RetrievalCandidate> {
+    candidates
+        .into_iter()
+        .filter_map(|mut c| {
+            let fname = enabled_ready_map.get(c.doc_id.trim())?;
+            if c.file_name.is_empty() && !fname.is_empty() {
+                c.file_name = fname.clone();
+            }
+            Some(c)
+        })
+        .collect()
+}
+
+/// Returns `true` only when the knowledge base explicitly opted into `multi_query` expansion
+/// and the query is non-empty and within safe prompt length bounds.
+pub(crate) fn should_run_query_expansion(query_strategy: &str, query: &str) -> bool {
+    let trimmed = query.trim();
+    query_strategy.trim().eq_ignore_ascii_case("multi_query")
+        && !trimmed.is_empty()
+        && trimmed.chars().count() <= 600
+}
+
 /// Filters Milvus dense retrieval candidates against PostgreSQL `knowledge.documents` so
-/// disabled (`enabled = false`) or deleted documents are NEVER returned or fed into RRF/LLM,
-/// and populates `file_name` in a single batched query.
+/// disabled (`enabled = false`), non-ready (`status <> 'ready'`), or deleted documents are NEVER
+/// returned or fed into RRF/LLM, and populates `file_name` in a single batched query.
 pub(crate) async fn filter_enabled_dense_candidates(
     pg: &PgClient,
     uid: i64,
@@ -48,14 +74,14 @@ pub(crate) async fn filter_enabled_dense_candidates(
         .query_params(
             "SELECT id::text AS id, file_name \
              FROM knowledge.documents \
-             WHERE user_id = $1 AND enabled = true AND id::text = ANY($2)",
+             WHERE user_id = $1 AND enabled = true AND status = 'ready' AND id::text = ANY($2)",
             &[&uid, &doc_ids],
         )
         .await
     {
         Ok(r) => r,
         Err(err) => {
-            eprintln!("[knowledge-filter] failed to verify enabled docs for uid={uid}: {err}");
+            eprintln!("[knowledge-filter] failed to verify enabled ready docs for uid={uid}: {err}");
             return Vec::new();
         }
     };
@@ -63,29 +89,21 @@ pub(crate) async fn filter_enabled_dense_candidates(
         .into_iter()
         .map(|r| (r.get_str("id"), r.get_str("file_name")))
         .collect();
-    candidates
-        .into_iter()
-        .filter_map(|mut c| {
-            let fname = enabled_map.get(c.doc_id.trim())?;
-            if c.file_name.is_empty() && !fname.is_empty() {
-                c.file_name = fname.clone();
-            }
-            Some(c)
-        })
-        .collect()
+    apply_enabled_doc_filter(candidates, &enabled_map)
 }
 
-/// Expands a retrieval query using the user's bound `query_expansion` chat model (if configured).
-/// Always preserves the original query and gracefully returns it unchanged on timeout or absence.
+/// Expands a retrieval query using the user's bound `query_expansion` chat model ONLY when
+/// `query_strategy == "multi_query"`. Preserves the original query on timeout or absence.
 pub(crate) async fn maybe_expand_retrieval_query(
     pg: &PgClient,
     uid: i64,
     app_secret_key: &str,
     active_key_version: u16,
+    query_strategy: &str,
     query: &str,
 ) -> String {
     let trimmed = query.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > 600 {
+    if !should_run_query_expansion(query_strategy, trimmed) {
         return trimmed.to_string();
     }
     let rows = match pg
@@ -94,7 +112,8 @@ pub(crate) async fn maybe_expand_retrieval_query(
              FROM model_catalog.role_bindings rb \
              JOIN model_catalog.models m ON m.id = rb.model_id \
              JOIN model_catalog.platforms p ON p.id = m.platform_id \
-             WHERE rb.user_id = $1 AND rb.role = 'query_expansion' AND m.enabled = true \
+             WHERE rb.user_id = $1 AND m.user_id = $1 AND p.user_id = $1 \
+               AND rb.role = 'query_expansion' AND m.enabled = true \
              LIMIT 1",
             &[&uid],
         )
@@ -182,5 +201,47 @@ pub(crate) async fn maybe_expand_retrieval_query(
             format!("{trimmed} {capped}")
         }
         None => trimmed.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_run_query_expansion_honors_kb_query_strategy_flag() {
+        assert!(!should_run_query_expansion("single", "如何配置 Redis Streams"));
+        assert!(!should_run_query_expansion("", "如何配置 Redis Streams"));
+        assert!(should_run_query_expansion("multi_query", "如何配置 Redis Streams"));
+        assert!(!should_run_query_expansion("multi_query", "   "));
+        let too_long = "a".repeat(601);
+        assert!(!should_run_query_expansion("multi_query", &too_long));
+    }
+
+    #[test]
+    fn apply_enabled_doc_filter_drops_disabled_or_unready_docs_and_backfills_file_name() {
+        let mk = |doc_id: &str, fname: &str| RetrievalCandidate {
+            parent_id: format!("p-{doc_id}"),
+            kb_id: "kb-1".to_string(),
+            doc_id: doc_id.to_string(),
+            file_name: fname.to_string(),
+            section_path: vec![],
+            content: "body".to_string(),
+            score: 0.9,
+        };
+        let mut allowed = HashMap::new();
+        allowed.insert("doc-ready".to_string(), "spec.md".to_string());
+
+        let filtered = apply_enabled_doc_filter(
+            vec![
+                mk("doc-ready", ""),
+                mk("doc-disabled", "old.md"),
+                mk("doc-processing", "wip.pdf"),
+            ],
+            &allowed,
+        );
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].doc_id, "doc-ready");
+        assert_eq!(filtered[0].file_name, "spec.md");
     }
 }

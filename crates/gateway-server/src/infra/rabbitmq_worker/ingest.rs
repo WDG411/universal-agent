@@ -12,7 +12,8 @@ use crate::pg::PgClient;
 
 use super::consumers::{run_idempotent, truncate_utf8};
 use super::{
-    DEFAULT_MILVUS_KB_COLLECTION, KnowledgeIngestPayload, QUEUE_KNOWLEDGE_INGEST, WorkerDeps,
+    DEFAULT_MILVUS_KB_COLLECTION, KnowledgeChunkingParams, KnowledgeIngestPayload,
+    QUEUE_KNOWLEDGE_INGEST, WorkerDeps,
 };
 
 const INGEST_LEASE_SECS: i64 = 300;
@@ -101,7 +102,8 @@ async fn execute_knowledge_ingest(
     .await?;
     let extracted_text =
         super::repair::maybe_repair_extracted_markdown(deps, payload.user_id, is_binary, raw_extracted).await;
-    let parent_chunks = chunk_markdown_parent_child(&extracted_text, &payload.file_name);
+    let chunking_cfg = payload.chunking.clone().unwrap_or_default();
+    let parent_chunks = chunk_document_with_config(&extracted_text, &payload.file_name, &chunking_cfg);
 
     // Replace existing parent chunks for idempotent re-ingestion.
     deps.pg
@@ -182,8 +184,11 @@ async fn execute_knowledge_ingest(
         }
     }
 
-    let parent_count = parent_chunks.len().max(1) as i32;
-    let child_count = milvus_records.len().max(1) as i32;
+    if parent_chunks.is_empty() || milvus_records.is_empty() {
+        return Err("文档解析或切块结果为空，未生成可检索片段".to_string());
+    }
+    let parent_count = parent_chunks.len() as i32;
+    let child_count = milvus_records.len() as i32;
     deps.pg
         .execute_params(
             "UPDATE knowledge.documents \
@@ -221,6 +226,13 @@ async fn mark_document_ingest_failed(
     error: &str,
 ) -> Result<(), String> {
     let err_trimmed = truncate_utf8(error, 950);
+    // Clean up any partial parent_chunks written prior to downstream embedding/Milvus failure.
+    let _ = pg
+        .execute_params(
+            "DELETE FROM knowledge.parent_chunks WHERE doc_id = $1::uuid",
+            &[&payload.doc_id],
+        )
+        .await;
     pg.execute_params(
         "UPDATE knowledge.documents \
          SET status = 'failed', parent_chunks = 0, child_chunks = 0 \
@@ -290,11 +302,19 @@ fn is_binary_document(bytes: &[u8], file_name: &str, mime_type: &str) -> bool {
         || name_l.ends_with(".pptx")
         || name_l.ends_with(".xlsx")
         || name_l.ends_with(".doc")
-        || name_l.ends_with(".ppt");
+        || name_l.ends_with(".ppt")
+        || name_l.ends_with(".png")
+        || name_l.ends_with(".jpg")
+        || name_l.ends_with(".jpeg");
     let mime_binary = mime_l.contains("application/pdf")
         || mime_l.contains("officedocument")
         || mime_l.contains("msword")
-        || mime_l.contains("ms-powerpoint");
+        || mime_l.contains("ms-powerpoint")
+        || mime_l.starts_with("image/")
+        || matches!(
+            mime_l.as_str(),
+            "pdf" | "docx" | "pptx" | "xlsx" | "doc" | "ppt" | "png" | "jpg" | "jpeg"
+        );
     ext_binary || mime_binary
 }
 
@@ -444,11 +464,55 @@ pub(super) async fn extract_document_text(
     extract_document_text_with_token(bytes, file_name, mime_type, None).await
 }
 
-pub(super) fn chunk_markdown_parent_child(text: &str, file_name: &str) -> Vec<ParentChunkDraft> {
-    const MAX_PARENT_CHARS: usize = 1600;
-    const CHILD_CHUNK_CHARS: usize = 480;
-    const CHILD_OVERLAP_CHARS: usize = 80;
+/// Chunks extracted document text according to the user/KB-configured strategy and window bounds.
+pub(super) fn chunk_document_with_config(
+    text: &str,
+    file_name: &str,
+    cfg: &KnowledgeChunkingParams,
+) -> Vec<ParentChunkDraft> {
+    let child_chars = cfg.child_chunk_size.clamp(128, 2000);
+    let overlap_chars = cfg.child_chunk_overlap.min(child_chars.saturating_sub(1)).min(500);
+    let max_parent_chars = (child_chars * 3).max(1600);
 
+    if cfg.chunk_strategy == "recursive_character" {
+        let trimmed = text.trim();
+        let body = if trimmed.is_empty() {
+            if file_name.trim().is_empty() {
+                "empty document"
+            } else {
+                file_name.trim()
+            }
+        } else {
+            trimmed
+        };
+        return split_by_char_window(body, max_parent_chars, 0)
+            .into_iter()
+            .map(|parent_piece| {
+                let children = split_by_char_window(&parent_piece, child_chars, overlap_chars);
+                let children = if children.is_empty() {
+                    vec![parent_piece.clone()]
+                } else {
+                    children
+                };
+                ParentChunkDraft {
+                    section_path: Vec::new(),
+                    content: parent_piece,
+                    children,
+                }
+            })
+            .collect();
+    }
+
+    chunk_markdown_parent_child_with_bounds(text, file_name, max_parent_chars, child_chars, overlap_chars)
+}
+
+fn chunk_markdown_parent_child_with_bounds(
+    text: &str,
+    file_name: &str,
+    max_parent_chars: usize,
+    child_chunk_chars: usize,
+    child_overlap_chars: usize,
+) -> Vec<ParentChunkDraft> {
     let mut raw_sections: Vec<(Vec<String>, String)> = Vec::new();
     let mut heading_stack: Vec<(usize, String)> = Vec::new();
     let mut current_buf = String::new();
@@ -475,7 +539,7 @@ pub(super) fn chunk_markdown_parent_child(text: &str, file_name: &str) -> Vec<Pa
         } else {
             current_buf.push_str(line);
             current_buf.push('\n');
-            if current_buf.chars().count() >= MAX_PARENT_CHARS && trimmed.is_empty() {
+            if current_buf.chars().count() >= max_parent_chars && trimmed.is_empty() {
                 let piece = current_buf.trim().to_string();
                 if !piece.is_empty() {
                     raw_sections.push((current_path.clone(), piece));
@@ -500,9 +564,9 @@ pub(super) fn chunk_markdown_parent_child(text: &str, file_name: &str) -> Vec<Pa
 
     let mut parents = Vec::new();
     for (section_path, section_text) in raw_sections {
-        for parent_piece in split_by_char_window(&section_text, MAX_PARENT_CHARS, 0) {
+        for parent_piece in split_by_char_window(&section_text, max_parent_chars, 0) {
             let children =
-                split_by_char_window(&parent_piece, CHILD_CHUNK_CHARS, CHILD_OVERLAP_CHARS);
+                split_by_char_window(&parent_piece, child_chunk_chars, child_overlap_chars);
             let children = if children.is_empty() {
                 vec![parent_piece.clone()]
             } else {
@@ -565,52 +629,5 @@ fn split_by_char_window(text: &str, max_chars: usize, overlap_chars: usize) -> V
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn test_extract_document_text_allows_plain_markdown() {
-        let md = b"# Title\r\nHello world\r\n";
-        let text = extract_document_text(md, "notes.md", "text/markdown")
-            .await
-            .expect("plain md");
-        assert_eq!(text, "# Title\nHello world\n");
-    }
-
-    #[tokio::test]
-    async fn test_extract_document_text_rejects_binary_pdf_and_docx_without_mineru() {
-        if std::env::var("MINERU_API_URL")
-            .map(|v| !v.trim().is_empty())
-            .unwrap_or(false)
-        {
-            return;
-        }
-        let pdf_err = extract_document_text(b"%PDF-1.7\n\xFF\xFE", "report.pdf", "application/pdf")
-            .await
-            .expect_err("pdf without mineru must error");
-        assert!(pdf_err.contains("MINERU_API_URL"));
-
-        let docx_err = extract_document_text(
-            b"PK\x03\x04\x14\x00\x06\x00",
-            "doc.docx",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        )
-        .await
-        .expect_err("docx without mineru must error");
-        assert!(docx_err.contains("MINERU_API_URL"));
-    }
-
-    #[tokio::test]
-    async fn test_call_mineru_parse_api_rejects_empty_personal_token() {
-        let err = call_mineru_parse_api(
-            "http://127.0.0.1:9/parse",
-            b"%PDF-1.7",
-            "report.pdf",
-            "application/pdf",
-            "   ",
-        )
-        .await
-        .expect_err("empty personal token must error");
-        assert!(err.contains("未配置个人 MinerU Token"));
-    }
-}
+#[path = "ingest_tests.rs"]
+mod tests;

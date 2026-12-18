@@ -72,11 +72,51 @@ fn validates_base_inputs_and_enforces_user_id_scope_in_sql() {
 fn parses_pg_text_array_for_parent_chunk_section_path() {
     assert_eq!(parse_pg_text_array("{}"), Vec::<String>::new());
     assert_eq!(
-        parse_pg_text_array(r#"{"Chapter 1","Section 1.2 \"Auth\"",Intro}"#),
+        parse_pg_text_array(r#"{"Chapter 1, Overview","Section 1.2 \"Auth\"",Intro}"#),
         vec![
-            "Chapter 1".to_string(),
+            "Chapter 1, Overview".to_string(),
             "Section 1.2 \"Auth\"".to_string(),
             "Intro".to_string(),
         ]
     );
+}
+
+#[test]
+fn validate_kb_retrieval_config_enforces_chunking_top_k_and_strategy_bounds() {
+    let valid = crate::json::parse_json(
+        r#"{"chunk_strategy":"parent_child_markdown","child_chunk_size":500,"child_chunk_overlap":80,"top_k":5,"query_strategy":"single"}"#,
+    )
+    .unwrap();
+    assert!(validate_kb_retrieval_config(&valid).is_ok());
+
+    let valid_recursive = crate::json::parse_json(
+        r#"{"chunk_strategy":"recursive_character","child_chunk_size":128,"child_chunk_overlap":127,"top_k":20,"query_strategy":"multi_query"}"#,
+    )
+    .unwrap();
+    assert!(validate_kb_retrieval_config(&valid_recursive).is_ok());
+
+    // overlap >= size must fail
+    let bad_overlap = crate::json::parse_json(
+        r#"{"child_chunk_size":256,"child_chunk_overlap":256}"#,
+    )
+    .unwrap();
+    assert!(validate_kb_retrieval_config(&bad_overlap)
+        .unwrap_err()
+        .contains("child_chunk_overlap"));
+
+    // size out of bounds
+    let bad_size = crate::json::parse_json(r#"{"child_chunk_size":64}"#).unwrap();
+    assert!(validate_kb_retrieval_config(&bad_size).is_err());
+
+    // top_k out of bounds (0 and 21)
+    let bad_k0 = crate::json::parse_json(r#"{"top_k":0}"#).unwrap();
+    let bad_k21 = crate::json::parse_json(r#"{"top_k":21}"#).unwrap();
+    assert!(validate_kb_retrieval_config(&bad_k0).is_err());
+    assert!(validate_kb_retrieval_config(&bad_k21).is_err());
+
+    // unsupported strategies
+    let bad_chunk_strat = crate::json::parse_json(r#"{"chunk_strategy":"magic"}"#).unwrap();
+    let bad_query_strat = crate::json::parse_json(r#"{"query_strategy":"hyde"}"#).unwrap();
+    assert!(validate_kb_retrieval_config(&bad_chunk_strat).is_err());
+    assert!(validate_kb_retrieval_config(&bad_query_strat).is_err());
 }

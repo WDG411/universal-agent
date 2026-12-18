@@ -8,6 +8,7 @@ import { Badge } from '@/shared/components/ui/Badge';
 import { Button } from '@/shared/components/ui/Button';
 import { Input } from '@/shared/components/ui/Input';
 import { useRetrievePreview } from '../api';
+import { buildRetrievedChunkKey } from './knowledgeViewHelpers';
 
 interface KnowledgeRetrievePanelProps {
   kbId: string;
@@ -73,7 +74,7 @@ export function KnowledgeRetrievePanel({ kbId, topK }: KnowledgeRetrievePanelPro
           ) : (
             retrievePreviewMutation.data.map((chunk, idx) => (
               <div
-                key={chunk.parent_id}
+                key={buildRetrievedChunkKey(chunk, idx)}
                 className="rounded-2xl border border-outline-variant bg-surface-container-lowest p-4 shadow-subtle dark:bg-surface-container-low"
               >
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">

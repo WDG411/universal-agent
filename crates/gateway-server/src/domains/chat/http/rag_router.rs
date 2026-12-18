@@ -96,6 +96,7 @@ pub(crate) async fn retrieve_rag_candidates(
         uid,
         &app.config.app_secret_key,
         app.config.active_key_version,
+        &opts.query_strategy,
         query,
     )
     .await;
@@ -117,7 +118,7 @@ pub(crate) async fn retrieve_rag_candidates(
         {
             Ok((vecs, _dim)) => {
                 if let Some(query_vec) = vecs.into_iter().next().filter(|v| !v.is_empty()) {
-                    if let Ok(hits) = milvus
+                    match milvus
                         .search_chunks(
                             crate::infra::rabbitmq_worker::DEFAULT_MILVUS_KB_COLLECTION,
                             uid,
@@ -127,16 +128,24 @@ pub(crate) async fn retrieve_rag_candidates(
                         )
                         .await
                     {
-                        for h in hits {
-                            dense_candidates.push(RetrievalCandidate {
-                                parent_id: h.parent_id,
-                                kb_id: h.kb_id,
-                                doc_id: h.doc_id,
-                                file_name: String::new(),
-                                section_path: Vec::new(),
-                                content: h.chunk_text,
-                                score: h.score as f64,
-                            });
+                        Ok(hits) => {
+                            for h in hits {
+                                dense_candidates.push(RetrievalCandidate {
+                                    parent_id: h.parent_id,
+                                    kb_id: h.kb_id,
+                                    doc_id: h.doc_id,
+                                    file_name: String::new(),
+                                    section_path: Vec::new(),
+                                    content: h.chunk_text,
+                                    score: h.score as f64,
+                                });
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "[chat-rag] milvus search failed (dim={}): {err}",
+                                query_vec.len()
+                            );
                         }
                     }
                 }
@@ -236,7 +245,7 @@ async fn enrich_rag_candidate_metadata(
         let id = row.get_str("id");
         if !id.is_empty() {
             let fname = row.get_str("file_name");
-            let sec = parse_pg_text_array(&row.get_str("section_path"));
+            let sec = knowledge_pg::parse_pg_text_array(&row.get_str("section_path"));
             parent_meta.insert(id, (fname, sec));
         }
     }
@@ -266,22 +275,6 @@ async fn enrich_rag_candidate_metadata(
             hit.file_name = "知识库文档".to_string();
         }
     }
-}
-
-fn parse_pg_text_array(raw: &str) -> Vec<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "{}" {
-        return Vec::new();
-    }
-    let inner = trimmed
-        .strip_prefix('{')
-        .and_then(|s| s.strip_suffix('}'))
-        .unwrap_or(trimmed);
-    inner
-        .split(',')
-        .map(|s| s.trim().trim_matches('"').replace("\\\"", "\""))
-        .filter(|s| !s.is_empty())
-        .collect()
 }
 
 /// Serializes RAG hits into the exact `KnowledgeSource[]` JSON expected by Web & Android clients.
@@ -353,5 +346,35 @@ mod tests {
             })
         );
         assert_eq!(parse_router_decision(""), None);
+    }
+
+    #[test]
+    fn rag_sources_preserve_commas_and_quotes_in_section_path_and_format_tool_output() {
+        let parsed_sections =
+            knowledge_pg::parse_pg_text_array(r#"{"第一章, 背景","1.2 \"权限\""}"#);
+        assert_eq!(
+            parsed_sections,
+            vec!["第一章, 背景".to_string(), "1.2 \"权限\"".to_string()]
+        );
+
+        let hits = vec![RetrievalCandidate {
+            parent_id: "p-1".to_string(),
+            kb_id: "kb-1".to_string(),
+            doc_id: "d-1".to_string(),
+            file_name: "安全规范.md".to_string(),
+            section_path: parsed_sections,
+            content: "所有接口必须按 user_id 强隔离。".to_string(),
+            score: 0.92,
+        }];
+        let sources_json = format_sources_json(&hits);
+        let arr: Value = serde_json::from_str(&sources_json).expect("valid sources json");
+        assert_eq!(arr[0]["file_name"], "安全规范.md");
+        assert_eq!(arr[0]["section_path"][0], "第一章, 背景");
+        assert_eq!(arr[0]["section_path"][1], "1.2 \"权限\"");
+
+        let summary = format_rag_tool_output(&hits);
+        assert!(summary.contains("共命中 1 条知识库片段"));
+        assert!(summary.contains("安全规范.md / 第一章, 背景 > 1.2 \"权限\""));
+        assert_eq!(format_rag_tool_output(&[]), "未在当前知识库中检索到相关片段。");
     }
 }

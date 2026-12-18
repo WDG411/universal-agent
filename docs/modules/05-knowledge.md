@@ -64,7 +64,7 @@
 | 能力域 | 生产实现机制 | 关键保障 |
 | :--- | :--- | :--- |
 | **用户个人解析设置 (`knowledge.user_settings`)** | `GET/POST /api/knowledge/settings` 读写个人 MinerU Token，SEC-01 加密落库 + SEC-02 `X-Client-Pubkey` 信封回显 | 服务端绝不提供公共 MinerU Token 兜底 |
-| **知识库与文档 CRUD** | `domains/knowledge/http/mod.rs` 与 `pg/` 完整实现建/改/配/删库及文档列表、启停、删文档，严格按 `user_id` 隔离 | 控制台关闭 `knowledge_entry` 受控开关时统一返回 `403 API_DISABLED` |
+| **知识库与文档 CRUD** | `domains/knowledge/http/mod.rs` 与 `pg/` 完整实现建/改/配/删库及文档列表、启停、删文档，严格按 `user_id` 隔离 | 控制台关闭 `knowledge_entry` 受控开关时统一返回 `403 KNOWLEDGE_DISABLED` |
 | **MinIO 文档上传与下载** | `domains/knowledge/http/upload.rs` 与 `infra/minio_s3.rs`（AWS SigV4 签名）支持 `multipart/form-data` 流式上传与失败补偿删除 | 原始文档与解析断点全部持久化至 MinIO，不留本地垃圾文件 |
 | **解析断点持久化与异步入库租约** | `infra/rabbitmq_worker/ingest.rs` 通过 `FOR UPDATE SKIP LOCKED` + `pg_try_advisory_lock` + 租约心跳 + `q.knowledge.ingest` 消费入库 | 支持断点恢复、`catalog_id` 代际校验与失败重试 |
 | **父子分块与上下文前缀 (`<=50` 字)** | 父块落盘 PostgreSQL `knowledge.parent_chunks`（保留章节与页码/段落锚点），子块生成 `<=50` 字上下文前缀后写入 Milvus | 兼顾细粒度语义命中与完整上下文回表 |

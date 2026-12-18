@@ -100,6 +100,23 @@ pub struct ResourceCleanupPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KnowledgeChunkingParams {
+    pub chunk_strategy: String,
+    pub child_chunk_size: usize,
+    pub child_chunk_overlap: usize,
+}
+
+impl Default for KnowledgeChunkingParams {
+    fn default() -> Self {
+        Self {
+            chunk_strategy: "parent_child_markdown".to_string(),
+            child_chunk_size: 500,
+            child_chunk_overlap: 80,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KnowledgeIngestPayload {
     pub event_key: String,
     pub user_id: i64,
@@ -110,6 +127,8 @@ pub struct KnowledgeIngestPayload {
     pub file_name: String,
     pub mime_type: String,
     pub embedding_model: String,
+    #[serde(default)]
+    pub chunking: Option<KnowledgeChunkingParams>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

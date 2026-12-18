@@ -1,31 +1,38 @@
 // 按知识库维度串行排队合并检索配置补丁，防止高频连续切换造成请求乱序覆盖。
 
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 import type { KnowledgeBaseItem } from '@/protocol/api';
 import { getErrorMessage } from '@/shared/api/error';
 
-type UpdateConfigFn = (payload: {
+export type UpdateConfigFn = (payload: {
   kb_id: string;
   config: KnowledgeBaseItem['config'];
 }) => Promise<KnowledgeBaseItem>;
 
-export function useQueuedKnowledgeConfig(
-  activeKb: KnowledgeBaseItem | undefined,
+export interface QueuedConfigRunner {
+  enqueue: (
+    kb: Pick<KnowledgeBaseItem, 'kb_id' | 'config'>,
+    patch: Partial<KnowledgeBaseItem['config']>,
+  ) => Promise<void>;
+  getDraft: (kbId: string) => KnowledgeBaseItem['config'] | undefined;
+}
+
+export function createQueuedConfigRunner(
   updateConfig: UpdateConfigFn,
-) {
-  const latestConfigDraftRef = useRef<Record<string, KnowledgeBaseItem['config']>>({});
-  const configQueueRef = useRef<Record<string, Promise<void>>>({});
+  onError: (message: string) => void,
+): QueuedConfigRunner {
+  const latestDraftByKb: Record<string, KnowledgeBaseItem['config']> = {};
+  const queueByKb: Record<string, Promise<void>> = {};
 
-  return useCallback(
-    (patch: Partial<KnowledgeBaseItem['config']>) => {
-      if (!activeKb) return;
-      const kbId = activeKb.kb_id;
-      const baseConfig = latestConfigDraftRef.current[kbId] ?? activeKb.config;
+  return {
+    enqueue(kb, patch) {
+      const kbId = kb.kb_id;
+      const baseConfig = latestDraftByKb[kbId] ?? kb.config;
       const mergedConfig = { ...baseConfig, ...patch };
-      latestConfigDraftRef.current[kbId] = mergedConfig;
+      latestDraftByKb[kbId] = mergedConfig;
 
-      const prev = configQueueRef.current[kbId] ?? Promise.resolve();
+      const prev = queueByKb[kbId] ?? Promise.resolve();
       const next = prev
         .catch(() => undefined)
         .then(async () => {
@@ -33,26 +40,55 @@ export function useQueuedKnowledgeConfig(
             kb_id: kbId,
             config: mergedConfig,
           });
-          if (latestConfigDraftRef.current[kbId] === mergedConfig) {
-            latestConfigDraftRef.current[kbId] = updated.config;
+          if (latestDraftByKb[kbId] === mergedConfig) {
+            latestDraftByKb[kbId] = updated.config;
           }
         })
         .catch((err: unknown) => {
-          if (latestConfigDraftRef.current[kbId] === mergedConfig) {
-            delete latestConfigDraftRef.current[kbId];
+          if (latestDraftByKb[kbId] === mergedConfig) {
+            delete latestDraftByKb[kbId];
           }
-          toast.error(getErrorMessage(err, '更新检索配置失败'));
+          onError(getErrorMessage(err, '更新检索配置失败'));
         })
         .finally(() => {
-          if (configQueueRef.current[kbId] === next) {
-            delete configQueueRef.current[kbId];
-            if (latestConfigDraftRef.current[kbId] === mergedConfig) {
-              delete latestConfigDraftRef.current[kbId];
+          if (queueByKb[kbId] === next) {
+            delete queueByKb[kbId];
+            if (latestDraftByKb[kbId] === mergedConfig) {
+              delete latestDraftByKb[kbId];
             }
           }
         });
-      configQueueRef.current[kbId] = next;
+      queueByKb[kbId] = next;
+      return next;
     },
-    [activeKb, updateConfig],
+    getDraft(kbId) {
+      return latestDraftByKb[kbId];
+    },
+  };
+}
+
+export function useQueuedKnowledgeConfig(
+  activeKb: KnowledgeBaseItem | undefined,
+  updateConfig: UpdateConfigFn,
+) {
+  const runnerRef = useRef<QueuedConfigRunner | null>(null);
+  const updateConfigRef = useRef<UpdateConfigFn>(updateConfig);
+
+  useEffect(() => {
+    updateConfigRef.current = updateConfig;
+  }, [updateConfig]);
+
+  return useCallback(
+    (patch: Partial<KnowledgeBaseItem['config']>) => {
+      if (!activeKb) return;
+      if (!runnerRef.current) {
+        runnerRef.current = createQueuedConfigRunner(
+          (payload) => updateConfigRef.current(payload),
+          (msg) => toast.error(msg),
+        );
+      }
+      void runnerRef.current.enqueue(activeKb, patch);
+    },
+    [activeKb],
   );
 }

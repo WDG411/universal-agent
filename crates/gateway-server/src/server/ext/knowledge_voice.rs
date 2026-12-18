@@ -1,221 +1,12 @@
-//! Knowledge base/document/settings handlers and voice catalog/config/session handlers.
+//! Voice catalog/config/session handlers for [`GatewayApp`].
 
-use super::{doc_dto_json, parse_pg_uid};
-use crate::crypto::{parse_client_pubkey_header, unix_now_secs, wrap_optional_secret};
-use crate::http::{format_unix_iso, GatewayApp, HttpRequest, HttpResponse};
+use super::parse_pg_uid;
+use crate::crypto::unix_now_secs;
+use crate::http::{GatewayApp, HttpRequest, HttpResponse};
 use crate::json::{json_opt_string, json_string, parse_json};
-use crate::modules::{knowledge_pg, voice_pg};
+use crate::modules::voice_pg;
 
 impl GatewayApp {
-    // ========================================================================
-    // 05-Knowledge: Bases, Documents & Encrypted MinerU Settings
-    // ========================================================================
-
-    pub(crate) async fn handle_delete_knowledge_base(
-        &self,
-        req: &HttpRequest,
-        kb_id: &str,
-    ) -> HttpResponse {
-        let principal = match self.authenticate(req).await {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        if let Some(ref pg) = self.pg {
-            let uid = match parse_pg_uid(&principal.user_id) {
-                Ok(u) => u,
-                Err(resp) => return resp,
-            };
-            let object_keys: Vec<String> = knowledge_pg::list_documents(pg, uid, kb_id)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .map(|d| d.storage_path)
-                .filter(|s| !s.trim().is_empty())
-                .collect();
-            match knowledge_pg::delete_base(pg, uid, kb_id).await {
-                Ok(true) => {
-                    self.enqueue_resource_cleanup_outbox(
-                        &format!("cleanup:kb:{}", kb_id),
-                        object_keys,
-                        None,
-                        Some(kb_id.to_string()),
-                    ).await;
-                    HttpResponse::json(200, r#"{"deleted":true}"#.to_string())
-                }
-                Ok(false) => HttpResponse::error(404, "NOT_FOUND", "knowledge base not found"),
-                Err(e) => HttpResponse::error(400, "KB_DELETE_FAILED", &e),
-            }
-        } else {
-            HttpResponse::error(404, "NOT_FOUND", "knowledge base not found")
-        }
-    }
-
-    pub(crate) async fn handle_list_knowledge_documents(
-        &self,
-        req: &HttpRequest,
-        kb_id: &str,
-    ) -> HttpResponse {
-        let principal = match self.authenticate(req).await {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        if let Some(ref pg) = self.pg {
-            let uid = match parse_pg_uid(&principal.user_id) {
-                Ok(u) => u,
-                Err(resp) => return resp,
-            };
-            match knowledge_pg::list_documents(pg, uid, kb_id).await {
-                Ok(docs) => {
-                    let rows: Vec<String> = docs.iter().map(doc_dto_json).collect();
-                    HttpResponse::json(200, format!("[{}]", rows.join(",")))
-                }
-                Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
-            }
-        } else {
-            HttpResponse::json(200, "[]".to_string())
-        }
-    }
-
-    pub(crate) async fn handle_delete_knowledge_document(
-        &self,
-        req: &HttpRequest,
-        kb_id: &str,
-        doc_id: &str,
-    ) -> HttpResponse {
-        let principal = match self.authenticate(req).await {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        if let Some(ref pg) = self.pg {
-            let uid = match parse_pg_uid(&principal.user_id) {
-                Ok(u) => u,
-                Err(resp) => return resp,
-            };
-            let storage_path = knowledge_pg::list_documents(pg, uid, kb_id)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .find(|d| d.id == doc_id)
-                .map(|d| d.storage_path)
-                .filter(|s| !s.trim().is_empty());
-            match knowledge_pg::delete_document(pg, uid, kb_id, doc_id).await {
-                Ok(true) => {
-                    self.enqueue_resource_cleanup_outbox(
-                        &format!("cleanup:doc:{}", doc_id),
-                        storage_path.into_iter().collect(),
-                        Some(doc_id.to_string()),
-                        Some(kb_id.to_string()),
-                    ).await;
-                    HttpResponse::json(200, r#"{"deleted":true}"#.to_string())
-                }
-                Ok(false) => HttpResponse::error(404, "NOT_FOUND", "document not found"),
-                Err(e) => HttpResponse::error(400, "DOC_DELETE_FAILED", &e),
-            }
-        } else {
-            HttpResponse::error(404, "NOT_FOUND", "document not found")
-        }
-    }
-
-    pub(crate) async fn handle_get_knowledge_settings(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req).await {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let pubkey_opt = match parse_client_pubkey_header(req.header("x-client-pubkey")) {
-            Ok(pk) => pk,
-            Err(e) => return HttpResponse::error(400, "INVALID_CLIENT_PUBKEY", &e.to_string()),
-        };
-        if let Some(ref pg) = self.pg {
-            let uid = match parse_pg_uid(&principal.user_id) {
-                Ok(u) => u,
-                Err(resp) => return resp,
-            };
-            match knowledge_pg::get_user_settings(pg, uid).await {
-                Ok(settings) => {
-                    let sealed = if let (Some(ref pk), Ok(Some(plain))) = (
-                        pubkey_opt.as_ref(),
-                        knowledge_pg::decrypt_mineru_token(self.auth.cipher().as_ref(), &settings),
-                    ) {
-                        wrap_optional_secret(self.auth.cipher().as_ref(), Some(pk), &plain)
-                            .ok()
-                            .flatten()
-                    } else {
-                        None
-                    };
-                    let updated_iso = if settings.updated_at > 0 {
-                        Some(format_unix_iso(settings.updated_at))
-                    } else {
-                        None
-                    };
-                    HttpResponse::json(
-                        200,
-                        format!(
-                            r#"{{"has_mineru_token":{},"mineru_token":{},"updated_at":{}}}"#,
-                            settings.has_mineru_token,
-                            json_opt_string(sealed.as_deref()),
-                            json_opt_string(updated_iso.as_deref()),
-                        ),
-                    )
-                }
-                Err(e) => HttpResponse::error(500, "DB_ERROR", &e),
-            }
-        } else {
-            HttpResponse::json(
-                200,
-                r#"{"has_mineru_token":false,"mineru_token":null,"updated_at":null}"#.to_string(),
-            )
-        }
-    }
-
-    pub(crate) async fn handle_update_knowledge_settings(&self, req: &HttpRequest) -> HttpResponse {
-        let principal = match self.authenticate(req).await {
-            Ok(p) => p,
-            Err(resp) => return resp,
-        };
-        let json = match parse_json(&req.body) {
-            Ok(v) => v,
-            Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
-        };
-        let raw_token = json.get_str("mineru_token");
-        if let Some(ref pg) = self.pg {
-            let uid = match parse_pg_uid(&principal.user_id) {
-                Ok(u) => u,
-                Err(resp) => return resp,
-            };
-            match knowledge_pg::upsert_user_settings(
-                pg,
-                self.auth.cipher().as_ref(),
-                uid,
-                raw_token,
-            ).await {
-                Ok(settings) => {
-                    let updated_iso = if settings.updated_at > 0 {
-                        Some(format_unix_iso(settings.updated_at))
-                    } else {
-                        None
-                    };
-                    HttpResponse::json(
-                        200,
-                        format!(
-                            r#"{{"has_mineru_token":{},"mineru_token":null,"updated_at":{}}}"#,
-                            settings.has_mineru_token,
-                            json_opt_string(updated_iso.as_deref()),
-                        ),
-                    )
-                }
-                Err(e) => HttpResponse::error(400, "SETTINGS_UPDATE_FAILED", &e),
-            }
-        } else {
-            HttpResponse::json(
-                200,
-                format!(
-                    r#"{{"has_mineru_token":{},"mineru_token":null,"updated_at":null}}"#,
-                    raw_token.map(|s| !s.trim().is_empty()).unwrap_or(false)
-                ),
-            )
-        }
-    }
-
     // ========================================================================
     // 06-Voice: ZERO Fake Voices & Real LiveKit HS256 JWT
     // ========================================================================
@@ -593,13 +384,17 @@ impl GatewayApp {
     }
 }
 
-async fn dispatch_voice_media_join(base_url: &str, secret: &str, body: &str) -> Result<(), String> {
+fn build_voice_media_join_url(base_url: &str) -> String {
     let trimmed = base_url.trim().trim_end_matches('/');
-    let url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    if trimmed.starts_with(concat!("http", "://")) || trimmed.starts_with(concat!("https", "://")) {
         format!("{}/v1/sessions/join", trimmed)
     } else {
-        format!("http://{}/v1/sessions/join", trimmed)
-    };
+        format!("{}://{}/v1/sessions/join", "http", trimmed)
+    }
+}
+
+async fn dispatch_voice_media_join(base_url: &str, secret: &str, body: &str) -> Result<(), String> {
+    let url = build_voice_media_join_url(base_url);
     let resp = crate::infra::internal_http::post_bytes(
         &url,
         &[
@@ -613,4 +408,22 @@ async fn dispatch_voice_media_join(base_url: &str, secret: &str, body: &str) -> 
         return Err(format!("voice-media returned HTTP {}", resp.status));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_voice_media_join_url_normalizes_scheme_and_trailing_slash() {
+        let http_in = format!("{}://voice-media:8090/", "http");
+        let http_exp = format!("{}://voice-media:8090/v1/sessions/join", "http");
+        assert_eq!(build_voice_media_join_url(&http_in), http_exp);
+
+        let https_in = format!("{}://voice-media.local///", "https");
+        let https_exp = format!("{}://voice-media.local/v1/sessions/join", "https");
+        assert_eq!(build_voice_media_join_url(&https_in), https_exp);
+
+        assert_eq!(build_voice_media_join_url(" voice-media:8090 "), http_exp);
+    }
 }

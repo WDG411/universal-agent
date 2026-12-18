@@ -16,6 +16,19 @@ use crate::pg::{pg_decode_bytea, PgClient};
 
 const EMBEDDING_BATCH_SIZE: usize = 10;
 const EMBEDDING_HTTP_TIMEOUT_SECS: u64 = 30;
+pub(crate) const DEFAULT_KNOWLEDGE_TOP_K: u64 = 5;
+
+/// Resolves the effective retrieval `top_k`: explicit request value > KB config `top_k` > default `5`,
+/// strictly clamped into `1..=20`.
+pub(crate) fn resolve_effective_top_k(
+    explicit_top_k: Option<u64>,
+    kb_config_top_k: Option<u64>,
+) -> usize {
+    explicit_top_k
+        .or(kb_config_top_k)
+        .unwrap_or(DEFAULT_KNOWLEDGE_TOP_K)
+        .clamp(1, 20) as usize
+}
 
 fn embedding_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -123,13 +136,17 @@ async fn resolve_embedding_from_pg(
     model_hint: &str,
 ) -> Option<ResolvedEmbeddingEndpoint> {
     let hint = model_hint.trim();
-    let rows = if hint.is_empty() {
+    let use_default_binding = hint.is_empty() || hint.eq_ignore_ascii_case("default");
+    let rows = if use_default_binding {
         pg.query_params(
             "SELECT m.upstream_name, p.provider, p.base_url, p.api_key_ciphertext \
              FROM model_catalog.models m \
              JOIN model_catalog.platforms p ON p.id = m.platform_id \
+             LEFT JOIN model_catalog.role_bindings rb \
+               ON rb.model_id = m.id AND rb.user_id = $1 AND rb.role = 'embedding' \
              WHERE m.enabled = true AND m.user_id = $1 AND p.user_id = $1 AND m.kind = 'embedding' \
-             ORDER BY m.updated_at DESC LIMIT 5",
+             ORDER BY CASE WHEN rb.model_id IS NOT NULL THEN 0 ELSE 1 END ASC, m.updated_at DESC \
+             LIMIT 5",
             &[&user_id],
         )
         .await
@@ -148,8 +165,9 @@ async fn resolve_embedding_from_pg(
         .ok()?
     };
     let secret = env_non_empty("APP_SECRET_KEY");
-    let key_ver = env_non_empty("APP_SECRET_KEY_VERSION")
-        .and_then(|v| v.parse::<u16>().ok())
+    let key_ver = env_non_empty("ACTIVE_KEY_VERSION")
+        .or_else(|| env_non_empty("APP_SECRET_KEY_VERSION"))
+        .and_then(|v| v.trim_start_matches('v').parse::<u16>().ok())
         .unwrap_or(1);
     let cipher = secret.as_deref().map(|s| StdCipherEngine::new(key_ver, s.as_bytes()));
 
@@ -197,56 +215,15 @@ async fn resolve_embedding_from_pg(
     None
 }
 
+/// Strictly resolves embedding configuration from the user's PostgreSQL `model_catalog`.
+/// Per SEC-02 & AGENTS.md redlines, zero cloud API-key environment variable fallbacks are allowed.
 async fn resolve_embedding_endpoint(
     pg: Option<&PgClient>,
     user_id: i64,
     model_hint: &str,
 ) -> Option<ResolvedEmbeddingEndpoint> {
-    let hint = model_hint.trim();
-    if let Some(base_url) = env_non_empty("EMBEDDING_API_BASE") {
-        let api_key = env_non_empty("EMBEDDING_API_KEY")
-            .or_else(|| env_non_empty("DASHSCOPE_API_KEY"))
-            .or_else(|| env_non_empty("OPENAI_API_KEY"))
-            .unwrap_or_default();
-        let model = env_non_empty("EMBEDDING_MODEL")
-            .or_else(|| (!hint.is_empty()).then(|| hint.to_string()))
-            .unwrap_or_else(|| "text-embedding-v3".to_string());
-        return Some(ResolvedEmbeddingEndpoint {
-            base_url,
-            api_key,
-            model,
-        });
-    }
-
-    if let Some(pg_client) = pg {
-        if let Some(ep) = resolve_embedding_from_pg(pg_client, user_id, hint).await {
-            return Some(ep);
-        }
-    }
-
-    if let Some(api_key) = env_non_empty("DASHSCOPE_API_KEY") {
-        let model = env_non_empty("EMBEDDING_MODEL")
-            .or_else(|| (!hint.is_empty()).then(|| hint.to_string()))
-            .unwrap_or_else(|| "text-embedding-v3".to_string());
-        return Some(ResolvedEmbeddingEndpoint {
-            base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".to_string(),
-            api_key,
-            model,
-        });
-    }
-
-    if let Some(api_key) = env_non_empty("OPENAI_API_KEY") {
-        let model = env_non_empty("EMBEDDING_MODEL")
-            .or_else(|| (!hint.is_empty()).then(|| hint.to_string()))
-            .unwrap_or_else(|| "text-embedding-3-small".to_string());
-        return Some(ResolvedEmbeddingEndpoint {
-            base_url: "https://api.openai.com/v1".to_string(),
-            api_key,
-            model,
-        });
-    }
-
-    None
+    let pg_client = pg?;
+    resolve_embedding_from_pg(pg_client, user_id, model_hint.trim()).await
 }
 
 /// Embed `texts` using a configured OpenAI-compatible embedding endpoint (env or PG `model_catalog`),
@@ -352,16 +329,17 @@ impl GatewayApp {
         uid: i64,
         kb_ids: &[String],
         query: &str,
-        top_k: u64,
+        explicit_top_k: Option<u64>,
     ) -> Vec<String> {
-        let top_k_usize = (top_k as usize).clamp(1, 20);
         let bases = knowledge_pg::list_bases(pg, uid).await.unwrap_or_default();
         let opts = super::extract_kb_retrieval_options(&bases, kb_ids);
+        let top_k_usize = resolve_effective_top_k(explicit_top_k, opts.top_k);
         let effective_query = super::maybe_expand_retrieval_query(
             pg,
             uid,
             &self.config.app_secret_key,
             self.config.active_key_version,
+            &opts.query_strategy,
             query,
         )
         .await;
@@ -383,7 +361,7 @@ impl GatewayApp {
             {
                 Ok((vecs, _dim)) => {
                     if let Some(query_vec) = vecs.first().filter(|v| !v.is_empty()) {
-                        if let Ok(milvus_hits) = milvus
+                        match milvus
                             .search_chunks(
                                 DEFAULT_MILVUS_KB_COLLECTION,
                                 uid,
@@ -393,16 +371,26 @@ impl GatewayApp {
                             )
                             .await
                         {
-                            for h in milvus_hits {
-                                dense_candidates.push(super::RetrievalCandidate {
-                                    parent_id: h.parent_id,
-                                    kb_id: h.kb_id,
-                                    doc_id: h.doc_id,
-                                    file_name: String::new(),
-                                    section_path: Vec::new(),
-                                    content: h.chunk_text,
-                                    score: h.score as f64,
-                                });
+                            Ok(milvus_hits) => {
+                                for h in milvus_hits {
+                                    dense_candidates.push(super::RetrievalCandidate {
+                                        parent_id: h.parent_id,
+                                        kb_id: h.kb_id,
+                                        doc_id: h.doc_id,
+                                        file_name: String::new(),
+                                        section_path: Vec::new(),
+                                        content: h.chunk_text,
+                                        score: h.score as f64,
+                                    });
+                                }
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "[knowledge-retrieve] milvus search failed (collection={}, dim={}): {}",
+                                    DEFAULT_MILVUS_KB_COLLECTION,
+                                    query_vec.len(),
+                                    err
+                                );
                             }
                         }
                     }
@@ -456,7 +444,7 @@ impl GatewayApp {
             Err(e) => return HttpResponse::error(400, "INVALID_JSON", &e.to_string()),
         };
         let query = json.get_str("query").unwrap_or("").trim();
-        let top_k = json.get_u64("top_k").unwrap_or(5).clamp(1, 20);
+        let explicit_top_k = json.get_u64("top_k");
         let kb_ids: Vec<String> = json
             .get("kb_ids")
             .and_then(|v| v.as_array())
@@ -480,7 +468,7 @@ impl GatewayApp {
             Err(resp) => return resp,
         };
         let hits = self
-            .search_knowledge_hits(pg, uid, &kb_ids, query, top_k)
+            .search_knowledge_hits(pg, uid, &kb_ids, query, explicit_top_k)
             .await;
         HttpResponse::json(200, format!("[{}]", hits.join(",")))
     }
@@ -502,17 +490,19 @@ impl GatewayApp {
             .unwrap_or("")
             .trim()
             .to_string();
-        let top_k = parsed
-            .as_ref()
-            .and_then(|j| j.get_u64("top_k"))
-            .unwrap_or(5)
-            .clamp(1, 20);
+        let explicit_top_k = parsed.as_ref().and_then(|j| j.get_u64("top_k"));
 
         let hits = if !query.is_empty() && !kb_id.trim().is_empty() {
             match (self.pg.as_ref(), parse_pg_uid(&principal.user_id)) {
                 (Some(pg), Ok(uid)) => {
-                    self.search_knowledge_hits(pg, uid, &[kb_id.to_string()], &query, top_k)
-                        .await
+                    self.search_knowledge_hits(
+                        pg,
+                        uid,
+                        &[kb_id.to_string()],
+                        &query,
+                        explicit_top_k,
+                    )
+                    .await
                 }
                 _ => Vec::new(),
             }
@@ -591,5 +581,20 @@ mod tests {
         assert_eq!(parsed["parent_chunks"], 3);
         assert_eq!(parsed["child_chunks"], 12);
         assert!(parsed.get("event").is_none());
+    }
+
+    #[test]
+    fn resolve_effective_top_k_prefers_explicit_then_kb_config_then_default_5() {
+        assert_eq!(resolve_effective_top_k(None, None), 5);
+        assert_eq!(resolve_effective_top_k(None, Some(8)), 8);
+        assert_eq!(resolve_effective_top_k(Some(3), Some(8)), 3);
+        assert_eq!(resolve_effective_top_k(Some(0), Some(8)), 1);
+        assert_eq!(resolve_effective_top_k(Some(99), None), 20);
+    }
+
+    #[tokio::test]
+    async fn resolve_embedding_endpoint_refuses_env_fallback_without_pg_catalog() {
+        let ep = resolve_embedding_endpoint(None, 42, "text-embedding-v3").await;
+        assert!(ep.is_none());
     }
 }

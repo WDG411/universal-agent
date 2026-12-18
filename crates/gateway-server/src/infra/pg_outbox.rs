@@ -1,9 +1,29 @@
 //! PostgreSQL-backed transactional outbox and idempotent consumer ledger
 //! (`infra.outbox_events` and `infra.consumed_events`).
 
-use crate::pg::PgClient;
+use crate::pg::{PgClient, PgTx};
 
 pub const OUTBOX_NOTIFY_CHANNEL: &str = "infra_outbox_ready";
+
+pub(crate) fn validate_outbox_event_args(
+    event_key: &str,
+    routing_key: &str,
+    payload_json: &str,
+) -> Result<(), String> {
+    if event_key.trim().is_empty() {
+        return Err("outbox event_key cannot be empty".to_string());
+    }
+    if routing_key.trim().is_empty() {
+        return Err("outbox routing_key cannot be empty".to_string());
+    }
+    let trimmed_payload = payload_json.trim();
+    if trimmed_payload.is_empty()
+        || serde_json::from_str::<serde_json::Value>(trimmed_payload).is_err()
+    {
+        return Err("outbox payload_json must be valid JSON".to_string());
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct PgOutboxRow {
@@ -36,6 +56,7 @@ impl PgOutboxStore {
         routing_key: &str,
         payload_json: &str,
     ) -> Result<(), String> {
+        validate_outbox_event_args(event_key, routing_key, payload_json)?;
         let sql = "INSERT INTO infra.outbox_events (event_key, routing_key, payload) \
              VALUES ($1, $2, $3::jsonb) \
              ON CONFLICT (event_key) DO NOTHING";
@@ -53,6 +74,32 @@ impl PgOutboxStore {
                 .await;
         }
         Ok(())
+    }
+
+    /// Enqueues an outbox event inside an existing PostgreSQL transaction so the domain
+    /// mutation and the outbox row commit or roll back atomically.
+    pub async fn enqueue_event_in_tx(
+        tx: &PgTx<'_>,
+        event_key: &str,
+        routing_key: &str,
+        payload_json: &str,
+    ) -> Result<bool, String> {
+        validate_outbox_event_args(event_key, routing_key, payload_json)?;
+        let sql = "INSERT INTO infra.outbox_events (event_key, routing_key, payload) \
+             VALUES ($1, $2, $3::jsonb) \
+             ON CONFLICT (event_key) DO NOTHING";
+        let inserted = tx
+            .execute_params(sql, &[&event_key, &routing_key, &payload_json])
+            .await?;
+        if inserted > 0 {
+            let _ = tx
+                .execute_params(
+                    "SELECT pg_notify($1, $2)",
+                    &[&OUTBOX_NOTIFY_CHANNEL, &event_key],
+                )
+                .await;
+        }
+        Ok(inserted > 0)
     }
 
     /// Atomically claims up to `batch_size` due or lease-expired outbox rows
@@ -198,5 +245,25 @@ impl PgOutboxStore {
             .execute_params(sql, &[&consumer, &event_key])
             .await
             .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_outbox_event_args_accepts_valid_json_and_rejects_invalid_inputs() {
+        assert!(validate_outbox_event_args(
+            "cleanup:doc:d1",
+            "q.resource.cleanup",
+            r#"{"event_key":"cleanup:doc:d1","doc_id":"d1"}"#,
+        )
+        .is_ok());
+        assert!(validate_outbox_event_args("   ", "q.resource.cleanup", "{}").is_err());
+        assert!(validate_outbox_event_args("k1", "", "{}").is_err());
+        assert!(validate_outbox_event_args("k1", "q.resource.cleanup", "not-json").is_err());
+        assert!(validate_outbox_event_args("k1", "q.resource.cleanup", "   ").is_err());
+        assert_eq!(OUTBOX_NOTIFY_CHANNEL, "infra_outbox_ready");
     }
 }

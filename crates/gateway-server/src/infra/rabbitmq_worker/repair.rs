@@ -10,6 +10,27 @@ use crate::pg::pg_decode_bytea;
 use super::consumers::{resolve_worker_chat_llm, worker_llm_client, WorkerLlmEndpoint};
 use super::WorkerDeps;
 
+const MIN_REPAIR_RETENTION_RATIO: f64 = 0.45;
+const MAX_REPAIR_RETENTION_RATIO: f64 = 1.85;
+
+/// Guardrail from `docs/modules/05-knowledge.md`: accepts LLM-repaired Markdown only when its
+/// character length stays within `[0.45x, 1.85x]` of the original text, rejecting both truncation
+/// and hallucinated expansion.
+pub(super) fn accept_repaired_markdown(raw_trimmed: &str, candidate: &str) -> Option<String> {
+    let orig_len = raw_trimmed.chars().count();
+    let cand_trimmed = candidate.trim();
+    let cand_len = cand_trimmed.chars().count();
+    if orig_len == 0 || cand_len == 0 {
+        return None;
+    }
+    let ratio = cand_len as f64 / orig_len as f64;
+    if (MIN_REPAIR_RETENTION_RATIO..=MAX_REPAIR_RETENTION_RATIO).contains(&ratio) {
+        Some(cand_trimmed.to_string())
+    } else {
+        None
+    }
+}
+
 pub(super) async fn maybe_repair_extracted_markdown(
     deps: &WorkerDeps,
     user_id: i64,
@@ -76,10 +97,7 @@ pub(super) async fn maybe_repair_extracted_markdown(
         .and_then(|v| {
             v.pointer("/choices/0/message/content")
                 .and_then(|c| c.as_str())
-                .map(|s| s.trim().to_string())
-        })
-        .filter(|repaired| {
-            !repaired.is_empty() && repaired.chars().count() >= trimmed.chars().count() / 3
+                .and_then(|s| accept_repaired_markdown(trimmed, s))
         })
         .unwrap_or(raw_text)
 }
@@ -96,7 +114,8 @@ async fn resolve_role_bound_llm(
              FROM model_catalog.role_bindings rb \
              JOIN model_catalog.models m ON m.id = rb.model_id \
              JOIN model_catalog.platforms p ON p.id = m.platform_id \
-             WHERE rb.user_id = $1 AND rb.role = $2 AND m.enabled = true LIMIT 1",
+             WHERE rb.user_id = $1 AND m.user_id = $1 AND p.user_id = $1 \
+               AND rb.role = $2 AND m.enabled = true LIMIT 1",
             &[&user_id, &role],
         )
         .await
@@ -130,4 +149,28 @@ async fn resolve_role_bound_llm(
         api_key,
         model,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accept_repaired_markdown_enforces_45_to_185_percent_guardrail() {
+        let orig = "a".repeat(100);
+        // 0.30x truncation rejected
+        assert_eq!(accept_repaired_markdown(&orig, &"a".repeat(30)), None);
+        // 0.44x rejected, 0.45x accepted
+        assert_eq!(accept_repaired_markdown(&orig, &"a".repeat(44)), None);
+        assert!(accept_repaired_markdown(&orig, &"a".repeat(45)).is_some());
+        // 1.20x normal formatting accepted
+        assert!(accept_repaired_markdown(&orig, &"a".repeat(120)).is_some());
+        // 1.85x accepted, 1.86x and 2.10x hallucinated expansion rejected
+        assert!(accept_repaired_markdown(&orig, &"a".repeat(185)).is_some());
+        assert_eq!(accept_repaired_markdown(&orig, &"a".repeat(186)), None);
+        assert_eq!(accept_repaired_markdown(&orig, &"a".repeat(210)), None);
+        // Empty candidate or empty original rejected
+        assert_eq!(accept_repaired_markdown(&orig, "   "), None);
+        assert_eq!(accept_repaired_markdown("", "hello"), None);
+    }
 }

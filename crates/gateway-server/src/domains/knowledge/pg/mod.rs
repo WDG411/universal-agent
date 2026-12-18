@@ -8,11 +8,13 @@
 use tokio_postgres::types::ToSql;
 
 use crate::crypto::CipherEngine;
+use crate::infra::pg_outbox::PgOutboxStore;
 use crate::pg::PgClient;
 mod types;
 pub use types::{
-    decrypt_mineru_token, encrypt_mineru_token, parse_pg_text_array, IngestionJobRecord,
-    KnowledgeBaseRecord, KnowledgeDocumentRecord, KnowledgeUserSettingsRecord, ParentChunkRecord,
+    decrypt_mineru_token, encrypt_mineru_token, parse_pg_text_array, validate_kb_retrieval_config,
+    IngestionJobRecord, KnowledgeBaseRecord, KnowledgeDocumentRecord, KnowledgeUserSettingsRecord,
+    ParentChunkRecord,
 };
 use types::{
     row_to_base, row_to_document, row_to_ingestion_job, row_to_parent_chunk,
@@ -177,8 +179,14 @@ pub async fn update_base(
 }
 
 /// Delete a knowledge base and its logical child records (`parent_chunks`, `ingestion_jobs`, `documents`)
-/// strictly scoped to `user_id`. Returns `true` if a base was deleted.
-pub async fn delete_base(pg: &PgClient, user_id: i64, kb_id: &str) -> Result<bool, String> {
+/// strictly scoped to `user_id`, optionally recording a transactional outbox event in the same `PgTx`.
+/// Returns `true` if a base was deleted.
+pub async fn delete_base_with_outbox(
+    pg: &PgClient,
+    user_id: i64,
+    kb_id: &str,
+    outbox_event: Option<(&str, &str, &str)>,
+) -> Result<bool, String> {
     let kb_id_clean = validate_nonblank("kb_id", kb_id, 64)?;
     let mut conn = pg.acquire().await?;
     let tx = conn.begin().await?;
@@ -205,8 +213,20 @@ pub async fn delete_base(pg: &PgClient, user_id: i64, kb_id: &str) -> Result<boo
             &[&kb_id_clean, &user_id],
         )
         .await?;
+    let deleted = !rows.is_empty();
+    if deleted {
+        if let Some((event_key, routing_key, payload_json)) = outbox_event {
+            PgOutboxStore::enqueue_event_in_tx(&tx, event_key, routing_key, payload_json).await?;
+        }
+    }
     tx.commit().await?;
-    Ok(!rows.is_empty())
+    Ok(deleted)
+}
+
+/// Delete a knowledge base and its logical child records (`parent_chunks`, `ingestion_jobs`, `documents`)
+/// strictly scoped to `user_id`. Returns `true` if a base was deleted.
+pub async fn delete_base(pg: &PgClient, user_id: i64, kb_id: &str) -> Result<bool, String> {
+    delete_base_with_outbox(pg, user_id, kb_id, None).await
 }
 
 // ============================================================================
@@ -275,12 +295,14 @@ pub async fn create_document(
 }
 
 /// Delete a document and its logical child records (`parent_chunks`, `ingestion_jobs`)
-/// strictly scoped to `(kb_id, doc_id, user_id)`. Returns `true` if deleted.
-pub async fn delete_document(
+/// strictly scoped to `(kb_id, doc_id, user_id)`, optionally writing a cleanup outbox row in the
+/// exact same PostgreSQL transaction. Returns `true` if deleted.
+pub async fn delete_document_with_outbox(
     pg: &PgClient,
     user_id: i64,
     kb_id: &str,
     doc_id: &str,
+    outbox_event: Option<(&str, &str, &str)>,
 ) -> Result<bool, String> {
     let kb_id_clean = validate_nonblank("kb_id", kb_id, 64)?;
     let doc_id_clean = validate_nonblank("doc_id", doc_id, 64)?;
@@ -306,13 +328,30 @@ pub async fn delete_document(
             &[&doc_id_clean, &kb_id_clean, &user_id],
         )
         .await?;
+    let deleted = !rows.is_empty();
+    if deleted {
+        if let Some((event_key, routing_key, payload_json)) = outbox_event {
+            PgOutboxStore::enqueue_event_in_tx(&tx, event_key, routing_key, payload_json).await?;
+        }
+    }
     tx.commit().await?;
-    Ok(!rows.is_empty())
+    Ok(deleted)
 }
 
-/// Enqueue a new asynchronous ingestion job in `knowledge.ingestion_jobs` (`status = 'queued'`)
-/// and transition the owned document to `status = 'processing'`.
-pub async fn enqueue_ingestion_job(
+/// Delete a document and its logical child records (`parent_chunks`, `ingestion_jobs`)
+/// strictly scoped to `(kb_id, doc_id, user_id)`. Returns `true` if deleted.
+pub async fn delete_document(
+    pg: &PgClient,
+    user_id: i64,
+    kb_id: &str,
+    doc_id: &str,
+) -> Result<bool, String> {
+    delete_document_with_outbox(pg, user_id, kb_id, doc_id, None).await
+}
+
+/// Atomically enqueue an asynchronous ingestion job, transition the owned document to `'processing'`,
+/// and optionally write the `q.knowledge.ingest` outbox event inside the same `PgTx`.
+pub async fn enqueue_ingestion_job_with_outbox(
     pg: &PgClient,
     user_id: i64,
     doc_id: &str,
@@ -320,6 +359,7 @@ pub async fn enqueue_ingestion_job(
     chunking_json: &str,
     reuse_parent_chunks: bool,
     catalog_id: Option<&str>,
+    outbox_event: Option<(&str, &str, &str)>,
 ) -> Result<IngestionJobRecord, String> {
     let doc_id_clean = validate_nonblank("doc_id", doc_id, 64)?;
     let emb_clean = validate_nonblank("embedding_model", embedding_model, 255)?;
@@ -329,13 +369,8 @@ pub async fn enqueue_ingestion_job(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    pg.execute_params(
-        "UPDATE knowledge.documents \
-         SET status = 'processing', parent_chunks = 0, child_chunks = 0 \
-         WHERE id::text = $1 AND user_id = $2",
-        &[&doc_id_clean, &user_id],
-    )
-    .await?;
+    let mut conn = pg.acquire().await?;
+    let tx = conn.begin().await?;
     let sql =
         "INSERT INTO knowledge.ingestion_jobs \
          (doc_id, user_id, status, chunking, reuse_parent_chunks, embedding_model, catalog_id) \
@@ -350,7 +385,7 @@ pub async fn enqueue_ingestion_job(
          EXTRACT(EPOCH FROM queued_at)::bigint AS queued_epoch, \
          EXTRACT(EPOCH FROM started_at)::bigint AS started_epoch, \
          EXTRACT(EPOCH FROM finished_at)::bigint AS finished_epoch";
-    let rows = pg
+    let rows = tx
         .query_params(
             sql,
             &[
@@ -363,9 +398,46 @@ pub async fn enqueue_ingestion_job(
             ],
         )
         .await?;
-    rows.first()
+    let job = rows
+        .first()
         .map(row_to_ingestion_job)
-        .ok_or_else(|| format!("document not found or not owned by user: {}", doc_id_clean))
+        .ok_or_else(|| format!("document not found or not owned by user: {}", doc_id_clean))?;
+    tx.execute_params(
+        "UPDATE knowledge.documents \
+         SET status = 'processing', parent_chunks = 0, child_chunks = 0 \
+         WHERE id::text = $1 AND user_id = $2",
+        &[&doc_id_clean, &user_id],
+    )
+    .await?;
+    if let Some((event_key, routing_key, payload_json)) = outbox_event {
+        PgOutboxStore::enqueue_event_in_tx(&tx, event_key, routing_key, payload_json).await?;
+    }
+    tx.commit().await?;
+    Ok(job)
+}
+
+/// Enqueue a new asynchronous ingestion job in `knowledge.ingestion_jobs` (`status = 'queued'`)
+/// and transition the owned document to `status = 'processing'`.
+pub async fn enqueue_ingestion_job(
+    pg: &PgClient,
+    user_id: i64,
+    doc_id: &str,
+    embedding_model: &str,
+    chunking_json: &str,
+    reuse_parent_chunks: bool,
+    catalog_id: Option<&str>,
+) -> Result<IngestionJobRecord, String> {
+    enqueue_ingestion_job_with_outbox(
+        pg,
+        user_id,
+        doc_id,
+        embedding_model,
+        chunking_json,
+        reuse_parent_chunks,
+        catalog_id,
+        None,
+    )
+    .await
 }
 
 /// List parent chunks for `doc_id`, enforcing ownership against `knowledge.documents.user_id`.

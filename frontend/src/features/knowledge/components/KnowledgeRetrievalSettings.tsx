@@ -5,6 +5,7 @@ import type { KnowledgeBaseItem } from '@/protocol/api';
 import { Input } from '@/shared/components/ui/Input';
 import { Select, type SelectOption } from '@/shared/components/ui/Select';
 import { Switch } from '@/shared/components/ui/Switch';
+import { clampKnowledgeTopK } from './knowledgeViewHelpers';
 
 interface KnowledgeRetrievalSettingsProps {
   kb: KnowledgeBaseItem;
@@ -111,7 +112,7 @@ export function KnowledgeRetrievalSettings({
                 }
                 onBlur={() => {
                   if (topKDraft?.kbId !== kb.kb_id) return;
-                  const clamped = Math.min(20, Math.max(1, Number(topKDraft.value) || 4));
+                  const clamped = clampKnowledgeTopK(topKDraft.value);
                   setTopKDraft(undefined);
                   if (clamped !== kb.config.top_k) {
                     onPatchConfig({ top_k: clamped });

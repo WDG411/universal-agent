@@ -15,6 +15,45 @@ use super::{PreparedChatTurn, TurnPersistMode, TurnPrepareContext};
 
 const TURN_PREP_RECENT_MESSAGES_LIMIT: usize = 40;
 
+pub(crate) fn should_run_turn_rag(
+    voice_mode: bool,
+    voice_rag_enabled: bool,
+    kb_ids: &[String],
+    persist_user_message: bool,
+) -> bool {
+    (!voice_mode || voice_rag_enabled) && !kb_ids.is_empty() && persist_user_message
+}
+
+pub(crate) fn format_rag_context_block(
+    rag_hits: &[crate::http_knowledge::RetrievalCandidate],
+) -> String {
+    if rag_hits.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("[参考知识库片段]\n");
+    for (idx, hit) in rag_hits.iter().enumerate() {
+        let source_label = if hit.file_name.is_empty() {
+            "知识库文档"
+        } else {
+            hit.file_name.as_str()
+        };
+        let sec = if hit.section_path.is_empty() {
+            String::new()
+        } else {
+            format!(" / {}", hit.section_path.join(" > "))
+        };
+        out.push_str(&format!(
+            "[{}] ({}{}, score={:.2}) {}\n",
+            idx + 1,
+            source_label,
+            sec,
+            hit.score,
+            hit.content
+        ));
+    }
+    out
+}
+
 async fn resolve_admin_system_prompt(
     pg: Option<&crate::pg::PgClient>,
     voice_mode: bool,
@@ -363,16 +402,18 @@ impl GatewayApp {
                 memories
             };
             let rag_fut = async {
-                if (!voice_mode || self.config.voice_rag_enabled)
-                    && !kb_ids.is_empty()
-                    && matches!(ctx.persist_mode, TurnPersistMode::PersistUserMessage)
-                {
+                if should_run_turn_rag(
+                    voice_mode,
+                    self.config.voice_rag_enabled,
+                    &kb_ids,
+                    matches!(ctx.persist_mode, TurnPersistMode::PersistUserMessage),
+                ) {
                     if let (Some(ref pg), Ok(uid)) = (
                         self.pg.as_ref(),
                         principal.user_id.trim().parse::<i64>(),
                     ) {
                         return super::tools::retrieve_rag_candidates(
-                            self, pg, uid, &kb_ids, content, 4,
+                            self, pg, uid, &kb_ids, content, 5,
                         )
                         .await;
                     }
@@ -401,21 +442,7 @@ impl GatewayApp {
                 if !sys_prompt.is_empty() {
                     sys_prompt.push_str("\n\n");
                 }
-                sys_prompt.push_str("[参考知识库片段]\n");
-                for (idx, hit) in rag_hits.iter().enumerate() {
-                    let source_label = if hit.file_name.is_empty() {
-                        "知识库文档"
-                    } else {
-                        hit.file_name.as_str()
-                    };
-                    sys_prompt.push_str(&format!(
-                        "[{}] ({}, score={:.2}) {}\n",
-                        idx + 1,
-                        source_label,
-                        hit.score,
-                        hit.content
-                    ));
-                }
+                sys_prompt.push_str(&format_rag_context_block(&rag_hits));
             }
             captured_rag_hits = rag_hits;
             if !sys_prompt.trim().is_empty() {
@@ -565,5 +592,41 @@ impl GatewayApp {
             return Some(done_rx);
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_run_turn_rag_isolates_voice_mode_by_default_and_allows_text_with_kbs() {
+        let kbs = vec!["kb-1".to_string()];
+        // Voice mode with default VOICE_RAG_ENABLED=false MUST NOT trigger RAG even with kb_ids
+        assert!(!should_run_turn_rag(true, false, &kbs, true));
+        // Voice mode explicitly opted in allows RAG
+        assert!(should_run_turn_rag(true, true, &kbs, true));
+        // Normal text chat with mounted KBs allows RAG
+        assert!(should_run_turn_rag(false, false, &kbs, true));
+        // Empty kb_ids or dry-run warmup never triggers RAG
+        assert!(!should_run_turn_rag(false, false, &[], true));
+        assert!(!should_run_turn_rag(false, false, &kbs, false));
+    }
+
+    #[test]
+    fn format_rag_context_block_includes_file_name_section_path_and_score() {
+        assert_eq!(format_rag_context_block(&[]), "");
+        let block = format_rag_context_block(&[crate::http_knowledge::RetrievalCandidate {
+            parent_id: "p1".to_string(),
+            kb_id: "kb1".to_string(),
+            doc_id: "d1".to_string(),
+            file_name: "架构设计.md".to_string(),
+            section_path: vec!["安全".to_string(), "SEC-02".to_string()],
+            content: "采用混合信封加密".to_string(),
+            score: 0.88,
+        }]);
+        assert!(block.contains("[参考知识库片段]"));
+        assert!(block.contains("架构设计.md / 安全 > SEC-02, score=0.88"));
+        assert!(block.contains("采用混合信封加密"));
     }
 }

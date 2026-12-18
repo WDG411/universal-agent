@@ -105,6 +105,65 @@ pub(super) fn validate_json_object(field: &str, raw: &str) -> Result<String, Str
     }
 }
 
+/// Validates knowledge-base chunking and retrieval configuration invariants:
+/// - `chunk_strategy` in `{"parent_child_markdown", "recursive_character"}`
+/// - `child_chunk_size` in `128..=2000`
+/// - `child_chunk_overlap` in `0..=500` and strictly `< child_chunk_size`
+/// - `top_k` in `1..=20`
+/// - `query_strategy` in `{"single", "multi_query"}`
+pub fn validate_kb_retrieval_config(cfg: &JsonValue) -> Result<(), String> {
+    let Some(_) = cfg.as_object() else {
+        return Err("config must be a JSON object".to_string());
+    };
+    if let Some(raw_strategy) = cfg.get("chunk_strategy") {
+        let Some(s) = raw_strategy.as_str() else {
+            return Err("chunk_strategy must be a string".to_string());
+        };
+        if !matches!(s, "parent_child_markdown" | "recursive_character") {
+            return Err(format!("unsupported chunk_strategy: {}", s));
+        }
+    }
+    let effective_size = if let Some(raw_size) = cfg.get("child_chunk_size") {
+        let Some(sz) = raw_size.as_u64() else {
+            return Err("child_chunk_size must be a positive integer".to_string());
+        };
+        if !(128..=2000).contains(&sz) {
+            return Err("child_chunk_size must be between 128 and 2000".to_string());
+        }
+        sz
+    } else {
+        500
+    };
+    if let Some(raw_overlap) = cfg.get("child_chunk_overlap") {
+        let Some(ov) = raw_overlap.as_u64() else {
+            return Err("child_chunk_overlap must be a non-negative integer".to_string());
+        };
+        if ov > 500 {
+            return Err("child_chunk_overlap must be between 0 and 500".to_string());
+        }
+        if ov >= effective_size {
+            return Err("child_chunk_overlap must be less than child_chunk_size".to_string());
+        }
+    }
+    if let Some(raw_top_k) = cfg.get("top_k") {
+        let Some(k) = raw_top_k.as_u64() else {
+            return Err("top_k must be an integer between 1 and 20".to_string());
+        };
+        if !(1..=20).contains(&k) {
+            return Err("top_k must be between 1 and 20".to_string());
+        }
+    }
+    if let Some(raw_qs) = cfg.get("query_strategy") {
+        let Some(qs) = raw_qs.as_str() else {
+            return Err("query_strategy must be a string".to_string());
+        };
+        if !matches!(qs, "single" | "multi_query") {
+            return Err(format!("unsupported query_strategy: {}", qs));
+        }
+    }
+    Ok(())
+}
+
 /// Encrypt a raw MinerU token with SEC-01 `CipherEngine` into raw UTF-8 ciphertext bytes
 /// suitable for `knowledge.user_settings.mineru_token_ciphertext` (`bytea`).
 pub fn encrypt_mineru_token(

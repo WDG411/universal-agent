@@ -31,6 +31,8 @@ pub(crate) struct KbRetrievalOptions {
     pub hybrid_bm25: bool,
     pub rerank_enabled: bool,
     pub rerank_model: String,
+    pub query_strategy: String,
+    pub top_k: Option<u64>,
 }
 
 impl Default for KbRetrievalOptions {
@@ -40,6 +42,8 @@ impl Default for KbRetrievalOptions {
             hybrid_bm25: true,
             rerank_enabled: false,
             rerank_model: String::new(),
+            query_strategy: "single".to_string(),
+            top_k: None,
         }
     }
 }
@@ -89,11 +93,31 @@ pub(crate) fn extract_kb_retrieval_options(
         .unwrap_or("")
         .trim()
         .to_string();
+    let query_strategy = parsed
+        .as_ref()
+        .and_then(|v| v.get_str("query_strategy"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("single")
+        .to_string();
+    let top_k = parsed
+        .as_ref()
+        .and_then(|v| v.get_u64("top_k"))
+        .map(|k| k.clamp(1, 20));
+    let embedding_model = parsed
+        .as_ref()
+        .and_then(|v| v.get_str("embedding_model"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| kb.embedding_model.trim())
+        .to_string();
     KbRetrievalOptions {
-        embedding_model: kb.embedding_model.trim().to_string(),
+        embedding_model,
         hybrid_bm25,
         rerank_enabled,
         rerank_model,
+        query_strategy,
+        top_k,
     }
 }
 
@@ -220,7 +244,10 @@ pub(crate) async fn search_pg_lexical_candidates(
         .await
     {
         Ok(r) => r,
-        Err(_) => return Vec::new(),
+        Err(err) => {
+            eprintln!("[knowledge-lexical] PG lexical query failed for uid={uid}: {err}");
+            return Vec::new();
+        }
     };
 
     let mut scored: Vec<RetrievalCandidate> = rows
@@ -250,12 +277,28 @@ pub(crate) async fn search_pg_lexical_candidates(
     scored
 }
 
+fn dedup_candidates_by_parent(list: Vec<RetrievalCandidate>) -> Vec<RetrievalCandidate> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(list.len());
+    for cand in list {
+        let key = format!("{}:{}", cand.doc_id, cand.parent_id);
+        if seen.insert(key) {
+            out.push(cand);
+        }
+    }
+    out
+}
+
 /// Fuse dense vector candidates and lexical BM25 candidates via Reciprocal Rank Fusion (RRF).
+/// Deduplicates each list by `(doc_id, parent_id)` first so multiple child chunks from the same
+/// parent document cannot artificially stack RRF score within a single recall channel.
 pub(crate) fn fuse_candidates_rrf(
     dense: Vec<RetrievalCandidate>,
     lexical: Vec<RetrievalCandidate>,
     limit: usize,
 ) -> Vec<RetrievalCandidate> {
+    let dense = dedup_candidates_by_parent(dense);
+    let lexical = dedup_candidates_by_parent(lexical);
     if dense.is_empty() {
         return lexical.into_iter().take(limit).collect();
     }
@@ -285,7 +328,7 @@ pub(crate) fn fuse_candidates_rrf(
     let mut merged: Vec<RetrievalCandidate> = map
         .into_values()
         .map(|(mut c, rrf)| {
-            // Normalize RRF score to an intuitive 0..1 range (max theoretical 2/(61) ~= 0.0328)
+            // Normalize RRF score to 0..=1 (max theoretical dual rank-0 is 2 / (60 + 1)).
             c.score = (rrf * (RRF_K + 1.0) / 2.0).clamp(0.0, 1.0);
             c
         })
@@ -307,7 +350,8 @@ async fn resolve_rerank_endpoint(
              FROM model_catalog.role_bindings rb \
              JOIN model_catalog.models m ON m.id = rb.model_id \
              JOIN model_catalog.platforms p ON p.id = m.platform_id \
-             WHERE rb.user_id = $1 AND rb.role = 'rerank' AND m.enabled = true \
+             WHERE rb.user_id = $1 AND m.user_id = $1 AND p.user_id = $1 \
+               AND rb.role = 'rerank' AND m.enabled = true \
              LIMIT 1",
             &[&user_id],
         )
@@ -318,7 +362,7 @@ async fn resolve_rerank_endpoint(
             "SELECT m.upstream_name, p.provider, p.base_url, p.api_key_ciphertext \
              FROM model_catalog.models m \
              JOIN model_catalog.platforms p ON p.id = m.platform_id \
-             WHERE m.user_id = $1 AND m.enabled = true \
+             WHERE m.user_id = $1 AND p.user_id = $1 AND m.enabled = true \
                AND (m.kind = 'rerank' OR m.id = $2 OR m.upstream_name = $2) \
              ORDER BY CASE WHEN m.id = $2 OR m.upstream_name = $2 THEN 0 ELSE 1 END ASC, \
                m.updated_at DESC LIMIT 3",
@@ -328,10 +372,10 @@ async fn resolve_rerank_endpoint(
         .ok()?
     };
     let secret = std::env::var("APP_SECRET_KEY")
-        .or_else(|_| std::env::var("MODEL_API_KEY_ENCRYPTION_SECRET"))
         .ok()
         .filter(|s| !s.trim().is_empty())?;
     let key_ver: u16 = std::env::var("ACTIVE_KEY_VERSION")
+        .or_else(|_| std::env::var("APP_SECRET_KEY_VERSION"))
         .ok()
         .and_then(|s| s.trim().trim_start_matches('v').parse().ok())
         .unwrap_or(1);
@@ -499,41 +543,5 @@ pub(crate) async fn maybe_rerank_candidates(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lexical_bm25_scores_relevant_content_higher_than_irrelevant() {
-        let terms = extract_query_terms("Rust gateway Redis Streams");
-        let hi = compute_lexical_bm25_score(
-            "Rust gateway server uses Redis Streams for SSE resume.",
-            "Rust gateway Redis Streams",
-            &terms,
-        );
-        let lo = compute_lexical_bm25_score(
-            "Unrelated recipe about baking bread and apples.",
-            "Rust gateway Redis Streams",
-            &terms,
-        );
-        assert!(hi > 0.5, "expected strong lexical match, got {hi}");
-        assert_eq!(lo, 0.0);
-    }
-
-    #[test]
-    fn rrf_fusion_boosts_documents_present_in_both_dense_and_lexical() {
-        let c = |doc: &str, pid: &str, score: f64| RetrievalCandidate {
-            parent_id: pid.to_string(),
-            kb_id: "kb1".to_string(),
-            doc_id: doc.to_string(),
-            file_name: "a.md".to_string(),
-            section_path: vec![],
-            content: "body".to_string(),
-            score,
-        };
-        let dense = vec![c("d1", "p1", 0.9), c("d2", "p2", 0.85)];
-        let lexical = vec![c("d2", "p2", 0.8), c("d3", "p3", 0.7)];
-        let fused = fuse_candidates_rrf(dense, lexical, 3);
-        assert_eq!(fused[0].doc_id, "d2", "overlap doc should rank first via RRF");
-        assert!(fused[0].score > fused[1].score);
-    }
-}
+#[path = "rerank_tests.rs"]
+mod tests;
