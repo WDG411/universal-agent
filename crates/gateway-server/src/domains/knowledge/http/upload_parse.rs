@@ -493,8 +493,8 @@ mod tests {
     #[test]
     fn normalize_document_file_type_bounds_long_office_mimes_within_varchar_30() {
         let docx = normalize_document_file_type(
-            "report.docx",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "report.docx",
         );
         assert_eq!(docx, "docx");
         assert!(docx.len() <= 30);
