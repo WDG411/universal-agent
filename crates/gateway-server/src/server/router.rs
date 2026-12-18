@@ -258,8 +258,8 @@ impl GatewayApp {
             ("GET", "/api/voice/config") => self.handle_android_voice_config_real(req).await,
             ("POST", "/api/voice/preview") => self.handle_voice_preview(req).await,
             ("POST", "/api/voice/transcribe") => self.handle_voice_transcribe(req).await,
+            ("POST", "/api/voice/enroll") => self.handle_voice_enroll(req).await,
             ("POST", "/api/voice/barge-in")
-            | ("POST", "/api/voice/enroll")
             | ("POST", "/api/voice/import-onnx")
             | ("POST", "/api/voice/chat/stream") => self.handle_voice_compat_endpoint(req).await,
             ("GET", "/api/voice/asr-model/info")

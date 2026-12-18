@@ -336,6 +336,9 @@ impl GatewayApp {
                     if let Some(crate::json::JsonValue::Array(speakers)) = val.get("speakers") {
                         for item in speakers {
                             if let Some(spk) = item.as_str() {
+                                if super::super::aligned::is_user_private_speaker_id(spk) {
+                                    continue;
+                                }
                                 let label = match spk {
                                     "my_voice" => format!("专属音色 · 自然对话（{}）", model_tag),
                                     "my_voice_calm" => format!("专属音色 · 舒缓讲述（{}）", model_tag),
@@ -451,11 +454,15 @@ impl GatewayApp {
             Err(resp) => return resp,
         };
         let json = parse_json(&req.body).unwrap_or(crate::json::JsonValue::Null);
-        let voice_id = json
+        let raw_voice_id = json
             .get_str("voice_id")
             .or_else(|| json.get_str("system_model_id"))
             .unwrap_or("")
             .trim();
+        let resolved_voice_id = self
+            .resolve_user_voice_target(&principal.user_id, raw_voice_id)
+            .await;
+        let voice_id = resolved_voice_id.as_str();
         let conv_id = json
             .get_str("conversation_id")
             .or_else(|| json.get_str("thread_id"))

@@ -1,7 +1,5 @@
 //! Aligned business-domain HTTP handlers (auth, chat, voice) and shared alignment helpers.
 //! Console admin and knowledge base handlers live in `http_console_admin` and `http_knowledge`.
-//!
-//! Pure standard library (zero external crates, rustc 1.63.0 compatible).
 
 use crate::auth::Role;
 use crate::http::{GatewayApp, HttpRequest, HttpResponse};
@@ -324,7 +322,7 @@ impl GatewayApp {
         tx: tokio::sync::mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>,
     ) -> Result<(), HttpResponse> {
         use crate::modules::conversations_pg::{
-            HitlDecisionStatus, PgRunTrackingStore, PgStoreError,
+            HitlDecisionStatus, PgRunTrackingStore,
         };
 
         let principal = self.authenticate(req).await?;
@@ -417,16 +415,7 @@ impl GatewayApp {
         let rec = store
             .decide_hitl_request(uid, &interrupt_id, db_decision, effective_comment)
             .await
-            .map_err(|err| match err {
-                PgStoreError::NotFound(m) => HttpResponse::error(404, "APPROVAL_NOT_FOUND", &m),
-                PgStoreError::Forbidden(m) => HttpResponse::error(403, "FORBIDDEN", &m),
-                PgStoreError::InvalidStateTransition { current, target } => HttpResponse::error(
-                    409,
-                    "APPROVAL_ALREADY_DECIDED",
-                    &format!("cannot transition approval from {} to {}", current, target),
-                ),
-                other => HttpResponse::error(400, "APPROVAL_ERROR", &other.to_string()),
-            })?;
+            .map_err(crate::server::ext::hitl_decision_error_response)?;
 
         let status = rec.status.as_str().to_string();
         let thread_id = json
@@ -546,3 +535,5 @@ impl GatewayApp {
 }
 
 mod voice;
+mod voice_enroll;
+pub(crate) use voice_enroll::is_user_private_speaker_id;

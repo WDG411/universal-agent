@@ -8,9 +8,10 @@ use super::parse_pg_uid;
 
 impl GatewayApp {
     pub(crate) async fn handle_voice_preview(&self, req: &HttpRequest) -> HttpResponse {
-        if let Err(resp) = self.authenticate(req).await {
-            return resp;
-        }
+        let principal = match self.authenticate(req).await {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
         let endpoint = self
             .config
             .cosyvoice_endpoint
@@ -39,6 +40,10 @@ impl GatewayApp {
         if raw_voice.is_empty() {
             return HttpResponse::error(400, "VOICE_NOT_FOUND", "必须指定试听音色");
         }
+        let resolved_voice = self
+            .resolve_user_voice_target(&principal.user_id, raw_voice)
+            .await;
+        let raw_voice = resolved_voice.as_str();
         let (tts_voice, default_text, content_type) =
             if let Some(spk) = raw_voice.strip_prefix("local:cosyvoice2:") {
                 let text = match spk {
@@ -276,8 +281,49 @@ impl GatewayApp {
             Ok(u) => u,
             Err(resp) => return resp,
         };
+        let target_profile = voice_pg::list_voice_profiles(pg, uid)
+            .await
+            .ok()
+            .and_then(|list| list.into_iter().find(|p| p.id == voice_id));
         match voice_pg::delete_voice_profile(pg, uid, voice_id).await {
-            Ok(true) => HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string()),
+            Ok(true) => {
+                if let Some(prof) = target_profile {
+                    if let Some(ref tts_base) = self
+                        .config
+                        .cosyvoice_endpoint
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        let unreg_url =
+                            format!("{}/speakers/unregister", tts_base.trim_end_matches('/'));
+                        let bearer = format!("Bearer {}", self.config.app_secret_key);
+                        let body = format!(
+                            r#"{{"speaker_id":{}}}"#,
+                            json_string(&prof.upstream_voice_id)
+                        );
+                        let _ = crate::infra::internal_http::post_bytes(
+                            &unreg_url,
+                            &[
+                                ("Content-Type", "application/json"),
+                                ("Authorization", &bearer),
+                            ],
+                            body.as_bytes(),
+                            std::time::Duration::from_secs(10),
+                        )
+                        .await;
+                    }
+                    if let (Some(ref minio), Some(ref uri)) =
+                        (self.minio_s3.as_ref(), prof.ref_audio_uri.as_deref())
+                    {
+                        let prefix = format!("minio://{}/", self.config.minio_voice_bucket);
+                        if let Some(key) = uri.strip_prefix(&prefix) {
+                            let _ = minio.delete_object(&self.config.minio_voice_bucket, key).await;
+                        }
+                    }
+                }
+                self.redis_cache.invalidate("cache:cosyvoice:speakers").await;
+                HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string())
+            }
             Ok(false) => HttpResponse::error(404, "NOT_FOUND", "voice profile not found"),
             Err(e) => HttpResponse::error(400, "VOICE_DELETE_FAILED", &e),
         }

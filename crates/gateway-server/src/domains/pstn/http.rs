@@ -32,7 +32,7 @@ use super::store::{
 use super::summary::{build_call_thread_title, build_kickoff_note};
 
 impl GatewayApp {
-    pub(super) fn pstn_client(&self) -> PstnInternalClient<'_> {
+    pub(crate) fn pstn_client(&self) -> PstnInternalClient<'_> {
         PstnInternalClient::new(
             &self.config.voice.pstn_bridge_http_url,
             &self.config.voice.voice_media_http_url,
@@ -482,6 +482,9 @@ impl GatewayApp {
         );
 
         let client = self.pstn_client();
+        let resolved_pstn_voice = self
+            .resolve_user_voice_target(&principal.user_id, &prop.voice_id)
+            .await;
         let vm_join_body = format!(
             r#"{{"session_id":{},"room_name":{},"livekit_url":{},"agent_token":{},"user_jwt":{},"conversation_id":{},"voice_id":{},"speed":{:.2},"asr_mode":"dual","call_mode":"pstn_outbound","target_audio_identity":"pstn-gateway","system_prompt_override":{},"opening_line":{},"call_id":{},"phone_number":{},"contact_name":{}}}"#,
             json_string(&call_id),
@@ -490,7 +493,7 @@ impl GatewayApp {
             json_string(&agent_token),
             json_string(user_jwt),
             json_string(&thread_id),
-            json_string(&prop.voice_id),
+            json_string(&resolved_pstn_voice),
             prop.speed,
             json_string(&sys_prompt),
             json_string(&prop.opening_line),
