@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -72,12 +73,14 @@ import com.agentreact.android.ui.theme.LocalOnToggleTheme
 import com.agentreact.android.ui.theme.SegmentedPillTabs
 import com.agentreact.android.ui.theme.ThemeToggleButton
 
-private fun docStatusLabel(doc: KnowledgeDocumentItem): String = when (doc.status) {
+internal fun formatDocumentStatusLabel(doc: KnowledgeDocumentItem): String = when (doc.status) {
     "ready" -> "已就绪"
     "processing" -> when (doc.ingestStage) {
         "parsing" -> if (doc.pagesTotal != null && doc.pagesTotal > 0) {
             "解析中 ${doc.pagesDone ?: 0}/${doc.pagesTotal}"
-        } else "解析中"
+        } else {
+            "解析中"
+        }
         "indexing" -> "索引中"
         else -> "排队中"
     }
@@ -85,6 +88,9 @@ private fun docStatusLabel(doc: KnowledgeDocumentItem): String = when (doc.statu
     "failed" -> "失败"
     else -> doc.status
 }
+
+internal fun retrievedChunkKey(index: Int, chunk: com.agentreact.android.core.network.RetrievedChunkItem): String =
+    "${chunk.kbId}:${chunk.docId}:${chunk.parentId}:$index"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -207,7 +213,7 @@ fun KnowledgeScreen(
                         retrieving = uiState.retrieving,
                         chunks = uiState.retrievedChunks,
                         onQueryChange = viewModel::updateRetrieveQuery,
-                        onSearch = { viewModel.runRetrievePreview(selectedKb.kbId) },
+                        onSearch = { viewModel.runRetrievePreview(selectedKb.kbId, selectedKb.config.topK) },
                     )
                 }
             }
@@ -489,7 +495,7 @@ private fun KnowledgeDocumentsTab(
             },
             FlTableColumn("status", "状态", 96.dp, sortKey = { it.status }) { doc ->
                 KbBadge(
-                    text = docStatusLabel(doc),
+                    text = formatDocumentStatusLabel(doc),
                     highlight = doc.status == "ready" || doc.status == "processing",
                     error = doc.status == "failed",
                 )
@@ -519,7 +525,10 @@ private fun KnowledgeDocumentsTab(
                             )
                         }
                     }
-                    IconButton(enabled = !busy, onClick = { onDeleteDoc(doc) }) {
+                    IconButton(
+                        enabled = !busy && doc.status != "processing",
+                        onClick = { onDeleteDoc(doc) },
+                    ) {
                         Icon(
                             Icons.Rounded.Delete,
                             contentDescription = "删除文档",
@@ -594,7 +603,7 @@ private fun KnowledgeRetrieveTab(
         contentPadding = PaddingValues(bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        items(chunks, key = { it.parentId }) { chunk ->
+        itemsIndexed(chunks, key = { index, chunk -> retrievedChunkKey(index, chunk) }) { _, chunk ->
             FlTonalCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

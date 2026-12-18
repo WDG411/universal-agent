@@ -101,7 +101,7 @@ data class KnowledgeRetrievalConfig(
     @SerialName("hybrid_bm25") val hybridBm25: Boolean = true,
     @SerialName("rerank_enabled") val rerankEnabled: Boolean = true,
     @SerialName("rerank_model") val rerankModel: String = "",
-    @SerialName("top_k") val topK: Int = 4,
+    @SerialName("top_k") val topK: Int = 5,
     @SerialName("query_strategy") val queryStrategy: String = "single",
 )
 

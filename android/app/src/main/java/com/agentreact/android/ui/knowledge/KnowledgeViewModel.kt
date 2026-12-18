@@ -2,13 +2,17 @@ package com.agentreact.android.ui.knowledge
 
 import android.net.Uri
 import com.agentreact.android.core.media.DeviceMediaRepository
+import com.agentreact.android.core.media.ResolvedUploadFile
 import com.agentreact.android.core.network.KnowledgeBaseItem
 import com.agentreact.android.core.network.KnowledgeDocumentItem
 import com.agentreact.android.core.network.KnowledgeRetrievalConfig
 import com.agentreact.android.core.network.RetrievedChunkItem
 import com.agentreact.android.data.repository.KnowledgeRepository
 import com.agentreact.android.ui.theme.AsyncActionState
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,24 +43,78 @@ data class KnowledgeUiState(
     val retrievedChunks: List<RetrievedChunkItem> = emptyList(),
 )
 
+internal const val MAX_KB_NAME_LEN = 120
+internal const val MAX_KB_DESC_LEN = 500
+
+internal fun validateKnowledgeBaseDraft(name: String, description: String): String? {
+    val trimmedName = name.trim()
+    val trimmedDesc = description.trim()
+    return when {
+        trimmedName.isEmpty() -> "知识库名称不能为空"
+        trimmedName.length > MAX_KB_NAME_LEN -> "知识库名称不能超过 $MAX_KB_NAME_LEN 个字符"
+        trimmedDesc.length > MAX_KB_DESC_LEN -> "知识库描述不能超过 $MAX_KB_DESC_LEN 个字符"
+        else -> null
+    }
+}
+
+internal fun summarizeUploadBatch(
+    uploadedCount: Int,
+    failedCount: Int,
+    lastError: String?,
+): Pair<String?, String?> {
+    val nextError = when {
+        uploadedCount > 0 && failedCount > 0 -> "已上传 $uploadedCount 份文档，另有 $failedCount 份失败"
+        failedCount > 0 -> lastError ?: "上传文档失败"
+        else -> null
+    }
+    val nextNotice = if (uploadedCount > 0 && failedCount == 0) {
+        "已上传 $uploadedCount 份文档，请点击「开始入库」确认入库"
+    } else {
+        null
+    }
+    return nextNotice to nextError
+}
+
+internal fun shouldUseInitialIngest(doc: KnowledgeDocumentItem): Boolean = doc.status == "uploaded"
+
 /**
  * 知识库管理状态机与用例编排器：
- * - 统一收口知识库 CRUD、文档批量上传入库、切块检索配置保存、召回预览与类型互斥弹窗状态。
+ * - 严格遵守两步上传入库契约：先上传原始文件（停留在 `uploaded`），用户显式确认后再触发入库；
+ * - 统一收口知识库 CRUD、切块检索配置保存、防串帧召回预览与类型互斥弹窗状态。
  */
 class KnowledgeViewModel(
     private val knowledgeRepository: KnowledgeRepository,
-    private val mediaRepository: DeviceMediaRepository,
+    private val readUploadFile: suspend (Uri) -> ResolvedUploadFile,
     private val scope: CoroutineScope,
     private val onRefreshCatalog: () -> Unit,
 ) {
+    constructor(
+        knowledgeRepository: KnowledgeRepository,
+        mediaRepository: DeviceMediaRepository,
+        scope: CoroutineScope,
+        onRefreshCatalog: () -> Unit,
+    ) : this(
+        knowledgeRepository = knowledgeRepository,
+        readUploadFile = mediaRepository::readUploadFile,
+        scope = scope,
+        onRefreshCatalog = onRefreshCatalog,
+    )
+
     private val _state = MutableStateFlow(KnowledgeUiState())
     val state: StateFlow<KnowledgeUiState> = _state.asStateFlow()
 
+    private var retrieveJob: Job? = null
+    private val retrieveGen = AtomicLong(0L)
+
     fun selectKb(kbId: String?) {
+        retrieveJob?.cancel()
+        retrieveJob = null
+        retrieveGen.incrementAndGet()
         _state.update {
             it.copy(
                 selectedKbId = kbId,
                 detailTab = KbDetailTab.DOCUMENTS,
+                retrieving = false,
                 retrievedChunks = emptyList(),
             )
         }
@@ -87,20 +145,28 @@ class KnowledgeViewModel(
     }
 
     fun clearAll() {
+        retrieveJob?.cancel()
+        retrieveJob = null
+        retrieveGen.incrementAndGet()
         _state.value = KnowledgeUiState()
     }
 
     fun uploadDocuments(kbId: String, uris: List<Uri>) {
         if (uris.isEmpty()) return
+        uploadFiles(kbId, uris.map { uri -> suspend { readUploadFile(uri) } })
+    }
+
+    internal fun uploadFiles(kbId: String, fileLoaders: List<suspend () -> ResolvedUploadFile>) {
+        if (fileLoaders.isEmpty()) return
         scope.launch {
             _state.update { it.copy(action = it.action.copy(busy = true, errorMessage = null)) }
             var uploadedCount = 0
             var failedCount = 0
             var lastError: String? = null
-            for (uri in uris) {
-                runCatching {
-                    val file = mediaRepository.readUploadFile(uri)
-                    knowledgeRepository.uploadAndIngestDocument(
+            for (loader in fileLoaders) {
+                runCatchingCancellable {
+                    val file = loader()
+                    knowledgeRepository.uploadDocument(
                         kbId = kbId,
                         fileName = file.fileName,
                         mimeType = file.mimeType,
@@ -112,21 +178,12 @@ class KnowledgeViewModel(
                     lastError = err.message ?: "上传文档失败"
                 }
             }
+            val (nextNotice, nextError) = summarizeUploadBatch(uploadedCount, failedCount, lastError)
             _state.update { current ->
-                val nextError = when {
-                    uploadedCount > 0 && failedCount > 0 -> "已上传 $uploadedCount 份文档，另有 $failedCount 份失败"
-                    failedCount > 0 -> lastError
-                    else -> null
-                }
-                val nextNotice = if (uploadedCount > 0 && failedCount == 0) {
-                    "已上传 $uploadedCount 份文档，后台入库中"
-                } else {
-                    current.action.transientNotice
-                }
                 current.copy(
                     action = current.action.copy(
                         busy = false,
-                        transientNotice = nextNotice,
+                        transientNotice = nextNotice ?: current.action.transientNotice,
                         errorMessage = nextError,
                     ),
                 )
@@ -138,13 +195,17 @@ class KnowledgeViewModel(
     }
 
     fun saveKnowledgeBase(editing: KnowledgeBaseItem?, name: String, description: String) {
+        val validationError = validateKnowledgeBaseDraft(name, description)
+        if (validationError != null) {
+            _state.update { it.copy(action = it.action.copy(errorMessage = validationError)) }
+            return
+        }
         val trimmedName = name.trim()
         val trimmedDesc = description.trim()
-        if (trimmedName.isEmpty()) return
         dismissDialog()
         scope.launch {
             _state.update { it.copy(action = it.action.copy(busy = true, errorMessage = null)) }
-            runCatching {
+            runCatchingCancellable {
                 if (editing == null) {
                     knowledgeRepository.createKnowledgeBase(name = trimmedName, description = trimmedDesc)
                 } else {
@@ -169,11 +230,19 @@ class KnowledgeViewModel(
         dismissDialog()
         scope.launch {
             _state.update { it.copy(action = it.action.copy(busy = true, errorMessage = null)) }
-            runCatching { knowledgeRepository.deleteKnowledgeBase(target.kbId) }
+            runCatchingCancellable { knowledgeRepository.deleteKnowledgeBase(target.kbId) }
                 .onSuccess {
+                    if (_state.value.selectedKbId == target.kbId) {
+                        retrieveJob?.cancel()
+                        retrieveJob = null
+                        retrieveGen.incrementAndGet()
+                    }
                     _state.update { current ->
+                        val removedSelected = current.selectedKbId == target.kbId
                         current.copy(
-                            selectedKbId = if (current.selectedKbId == target.kbId) null else current.selectedKbId,
+                            selectedKbId = if (removedSelected) null else current.selectedKbId,
+                            retrieving = if (removedSelected) false else current.retrieving,
+                            retrievedChunks = if (removedSelected) emptyList() else current.retrievedChunks,
                             action = current.action.copy(busy = false),
                         )
                     }
@@ -190,7 +259,7 @@ class KnowledgeViewModel(
     fun toggleDocument(docId: String, enabled: Boolean) {
         scope.launch {
             _state.update { it.copy(action = it.action.copy(busy = true, errorMessage = null)) }
-            runCatching { knowledgeRepository.toggleDocument(docId, enabled) }
+            runCatchingCancellable { knowledgeRepository.toggleDocument(docId, enabled) }
                 .onSuccess {
                     _state.update { it.copy(action = it.action.copy(busy = false)) }
                     onRefreshCatalog()
@@ -206,8 +275,8 @@ class KnowledgeViewModel(
     fun ingestOrRetryDocument(doc: KnowledgeDocumentItem) {
         scope.launch {
             _state.update { it.copy(action = it.action.copy(busy = true, errorMessage = null)) }
-            runCatching {
-                if (doc.status == "uploaded") {
+            runCatchingCancellable {
+                if (shouldUseInitialIngest(doc)) {
                     knowledgeRepository.ingestDocument(doc.docId)
                 } else {
                     knowledgeRepository.retryDocument(doc.docId)
@@ -231,10 +300,16 @@ class KnowledgeViewModel(
     }
 
     fun deleteDocument(target: KnowledgeDocumentItem) {
+        if (target.status == "processing") {
+            _state.update {
+                it.copy(action = it.action.copy(errorMessage = "文档正在入库处理中，请等待完成或失败后再删除"))
+            }
+            return
+        }
         dismissDialog()
         scope.launch {
             _state.update { it.copy(action = it.action.copy(busy = true, errorMessage = null)) }
-            runCatching { knowledgeRepository.deleteDocument(target.docId) }
+            runCatchingCancellable { knowledgeRepository.deleteDocument(target.docId) }
                 .onSuccess {
                     _state.update { it.copy(action = it.action.copy(busy = false)) }
                     onRefreshCatalog()
@@ -250,7 +325,9 @@ class KnowledgeViewModel(
     fun saveConfig(kbId: String, config: KnowledgeRetrievalConfig) {
         scope.launch {
             _state.update { it.copy(action = it.action.copy(busy = true, errorMessage = null)) }
-            runCatching { knowledgeRepository.updateKnowledgeConfig(kbId, config) }
+            runCatchingCancellable {
+                knowledgeRepository.updateKnowledgeConfig(kbId, clampKnowledgeRetrievalConfig(config))
+            }
                 .onSuccess {
                     _state.update { it.copy(action = it.action.copy(busy = false)) }
                     onRefreshCatalog()
@@ -263,14 +340,17 @@ class KnowledgeViewModel(
         }
     }
 
-    fun runRetrievePreview(kbId: String) {
+    fun runRetrievePreview(kbId: String, topK: Int? = null) {
         val query = _state.value.retrieveQuery.trim()
-        if (query.isEmpty() || _state.value.retrieving) return
-        scope.launch {
+        if (query.isEmpty()) return
+        retrieveJob?.cancel()
+        val gen = retrieveGen.incrementAndGet()
+        retrieveJob = scope.launch {
             _state.update { it.copy(retrieving = true, action = it.action.copy(errorMessage = null)) }
-            runCatching {
-                knowledgeRepository.retrievePreview(query = query, kbIds = listOf(kbId))
+            runCatchingCancellable {
+                knowledgeRepository.retrievePreview(query = query, kbIds = listOf(kbId), topK = topK)
             }.onSuccess { list ->
+                if (retrieveGen.get() != gen) return@launch
                 _state.update {
                     it.copy(
                         retrieving = false,
@@ -281,6 +361,7 @@ class KnowledgeViewModel(
                     )
                 }
             }.onFailure { err ->
+                if (retrieveGen.get() != gen) return@launch
                 _state.update {
                     it.copy(
                         retrieving = false,
@@ -290,4 +371,13 @@ class KnowledgeViewModel(
             }
         }
     }
+
+    private inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Throwable) {
+            Result.failure(err)
+        }
 }

@@ -17,6 +17,7 @@ import com.agentreact.android.core.network.ToggleDocumentRequest
 import com.agentreact.android.core.network.UpdateKnowledgeBaseRequest
 import com.agentreact.android.core.network.UpdateKnowledgeConfigRequest
 import com.agentreact.android.core.network.UpdateKnowledgeSettingsRequest
+import kotlinx.coroutines.CancellationException
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
@@ -124,7 +125,7 @@ class KnowledgeRepository(
     }
 
     suspend fun ingestDocument(docId: String): KnowledgeDocumentItem =
-        transport.postJson("/knowledge/document-ingest", IngestDocumentRequest(docId = docId))
+        transport.postJson("/knowledge/document-ingest", IngestDocumentRequest(docId = docId.trim()))
 
     suspend fun uploadAndIngestDocument(
         kbId: String,
@@ -133,17 +134,24 @@ class KnowledgeRepository(
         bytes: ByteArray,
     ): KnowledgeDocumentItem {
         val uploaded = uploadDocument(kbId, fileName, mimeType, bytes)
-        return runCatching { ingestDocument(uploaded.docId) }.getOrDefault(uploaded)
+        if (uploaded.status != "uploaded") {
+            return uploaded
+        }
+        return try {
+            ingestDocument(uploaded.docId)
+        } catch (err: CancellationException) {
+            throw err
+        }
     }
 
     suspend fun retryDocument(docId: String): KnowledgeDocumentItem =
-        transport.postJson("/knowledge/document-retry", RetryDocumentRequest(docId = docId))
+        transport.postJson("/knowledge/document-retry", RetryDocumentRequest(docId = docId.trim()))
 
     suspend fun toggleDocument(docId: String, enabled: Boolean): KnowledgeDocumentItem =
-        transport.postJson("/knowledge/document-toggle", ToggleDocumentRequest(docId = docId, enabled = enabled))
+        transport.postJson("/knowledge/document-toggle", ToggleDocumentRequest(docId = docId.trim(), enabled = enabled))
 
     suspend fun deleteDocument(docId: String): OkResponse =
-        transport.postJson("/knowledge/document-delete", DeleteDocumentRequest(docId = docId))
+        transport.postJson("/knowledge/document-delete", DeleteDocumentRequest(docId = docId.trim()))
 
     suspend fun retrievePreview(
         query: String,

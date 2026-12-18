@@ -53,6 +53,31 @@ import com.agentreact.android.ui.theme.FlSectionHeader
 import com.agentreact.android.ui.theme.FlTonalCard
 import kotlin.math.roundToInt
 
+internal fun clampKnowledgeRetrievalConfig(config: KnowledgeRetrievalConfig): KnowledgeRetrievalConfig {
+    val safeSize = config.childChunkSize.coerceIn(128, 2000)
+    val safeOverlap = config.childChunkOverlap.coerceIn(0, (safeSize - 1).coerceAtMost(500).coerceAtLeast(0))
+    val safeTopK = config.topK.coerceIn(1, 20)
+    val safeStrategy = if (config.chunkStrategy == "recursive_character") {
+        "recursive_character"
+    } else {
+        "parent_child_markdown"
+    }
+    val safeQueryStrategy = if (config.queryStrategy == "multi_query") {
+        "multi_query"
+    } else {
+        "single"
+    }
+    return config.copy(
+        chunkStrategy = safeStrategy,
+        childChunkSize = safeSize,
+        childChunkOverlap = safeOverlap,
+        embeddingModel = config.embeddingModel.trim(),
+        rerankModel = config.rerankModel.trim(),
+        topK = safeTopK,
+        queryStrategy = safeQueryStrategy,
+    )
+}
+
 @Composable
 internal fun KnowledgeDialogHost(
     dialog: KnowledgeDialogState,
@@ -209,16 +234,18 @@ internal fun KnowledgeConfigEditor(
         ?: rerankModel.trim()
 
     val safeOverlap = childChunkOverlap.coerceAtMost((childChunkSize - 1).coerceAtLeast(0))
-    val currentDraft = KnowledgeRetrievalConfig(
-        chunkStrategy = chunkStrategy,
-        childChunkSize = childChunkSize,
-        childChunkOverlap = safeOverlap,
-        embeddingModel = embeddingModel.trim(),
-        hybridBm25 = hybridBm25,
-        rerankEnabled = rerankEnabled,
-        rerankModel = rerankModel.trim(),
-        topK = topK,
-        queryStrategy = queryStrategy,
+    val currentDraft = clampKnowledgeRetrievalConfig(
+        KnowledgeRetrievalConfig(
+            chunkStrategy = chunkStrategy,
+            childChunkSize = childChunkSize,
+            childChunkOverlap = safeOverlap,
+            embeddingModel = embeddingModel,
+            hybridBm25 = hybridBm25,
+            rerankEnabled = rerankEnabled,
+            rerankModel = rerankModel,
+            topK = topK,
+            queryStrategy = queryStrategy,
+        ),
     )
     val dirty = currentDraft != cfg
 
