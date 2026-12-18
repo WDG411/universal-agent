@@ -1,13 +1,16 @@
-//! B1 接缝：认证、注册验证码、登录/资料/改密、Refresh Token 单次轮换与重放吊销、登出失效与注册开关阻断。
+//! B1 接缝：认证、注册验证码、登录/资料/改密、Refresh Token 单次轮换与重放后会话/令牌族联动吊销、
+//! 登出失效与注册开关阻断（unwind-safe guard 保护）。
 
 mod common;
 
-use common::{extract_refresh_cookie, parse_body, req_auth, req_auth_json, unique_suffix, TestEnv};
+use common::{
+    extract_refresh_cookie, parse_body, req_auth, req_auth_json, unique_suffix,
+    with_api_switch_disabled, TestEnv,
+};
 use gateway_server::auth::Role;
 use gateway_server::http::HttpRequest;
 
 #[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL (isolated PG + Redis)"]
 async fn health_endpoint_returns_200_ok() {
     let env = TestEnv::new().await;
     let resp = env.app.handle_request(&HttpRequest::new("GET", "/health")).await;
@@ -17,7 +20,6 @@ async fn health_endpoint_returns_200_ok() {
 }
 
 #[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL (isolated PG + Redis)"]
 async fn auth_full_lifecycle_login_profile_password_refresh_rotation_and_logout() {
     let env = TestEnv::new().await;
     let sfx = unique_suffix();
@@ -104,19 +106,25 @@ async fn auth_full_lifecycle_login_profile_password_refresh_rotation_and_logout(
         )
         .await;
     assert_eq!(good_login.status, 200, "new password login failed: {}", good_login.body);
-    let fresh_refresh = extract_refresh_cookie(&good_login).expect("login must set fresh agent_refresh cookie");
+    let fresh_refresh =
+        extract_refresh_cookie(&good_login).expect("login must set fresh agent_refresh cookie");
 
-    // 5. Refresh token rotation: first refresh succeeds, replaying spent token fails with 401
+    // 5. Refresh token rotation & replay detection:
+    //    replaying spent refresh token MUST return 401 AND revoke the entire session & token family!
     let ref_req1 = HttpRequest::new("POST", "/api/auth/refresh")
         .with_header("Cookie", &format!("agent_refresh={fresh_refresh}"));
     let ref_resp1 = env.app.handle_request(&ref_req1).await;
     assert_eq!(ref_resp1.status, 200, "first refresh failed: {}", ref_resp1.body);
     let ref_json1 = parse_body(&ref_resp1);
-    let token2 = ref_json1["access_token"].as_str().expect("rotated access_token").to_string();
+    let token2 = ref_json1["access_token"]
+        .as_str()
+        .expect("rotated access_token")
+        .to_string();
     let refresh2 = extract_refresh_cookie(&ref_resp1).expect("rotated agent_refresh cookie");
     assert_ne!(fresh_refresh, refresh2, "refresh token must rotate");
     assert_ne!(refresh1, refresh2);
 
+    // Replay spent token -> 401
     let replay_resp = env.app.handle_request(&ref_req1).await;
     assert_eq!(
         replay_resp.status, 401,
@@ -124,9 +132,46 @@ async fn auth_full_lifecycle_login_profile_password_refresh_rotation_and_logout(
         replay_resp.status, replay_resp.body
     );
 
-    // 6. Logout revokes session so token2 is immediately rejected
-    let logout_req = req_auth("POST", "/api/auth/logout", &token2)
-        .with_header("Cookie", &format!("agent_refresh={refresh2}"));
+    // Verify token family & session revocation after replay:
+    // both the rotated access token (token2) and rotated refresh token (refresh2) must now be rejected.
+    let token2_after_replay = env
+        .app
+        .handle_request(&req_auth("GET", "/api/auth/me", &token2))
+        .await;
+    assert_eq!(
+        token2_after_replay.status, 401,
+        "rotated access token must be revoked after refresh replay"
+    );
+    let refresh2_after_replay = env
+        .app
+        .handle_request(
+            &HttpRequest::new("POST", "/api/auth/refresh")
+                .with_header("Cookie", &format!("agent_refresh={refresh2}")),
+        )
+        .await;
+    assert_eq!(
+        refresh2_after_replay.status, 401,
+        "rotated refresh token family must be revoked after replay"
+    );
+
+    // 6. Fresh login + explicit logout revokes session immediately
+    let login3 = env
+        .app
+        .handle_request(
+            &HttpRequest::new("POST", "/api/auth/login").with_body(&format!(
+                r#"{{"username":"{renamed}","password":"NewPass#2027"}}"#
+            )),
+        )
+        .await;
+    assert_eq!(login3.status, 200);
+    let token3 = parse_body(&login3)["access_token"]
+        .as_str()
+        .expect("token3")
+        .to_string();
+    let refresh3 = extract_refresh_cookie(&login3).expect("refresh3");
+
+    let logout_req = req_auth("POST", "/api/auth/logout", &token3)
+        .with_header("Cookie", &format!("agent_refresh={refresh3}"));
     let logout_resp = env.app.handle_request(&logout_req).await;
     assert!(
         logout_resp.status == 200 || logout_resp.status == 204,
@@ -135,7 +180,7 @@ async fn auth_full_lifecycle_login_profile_password_refresh_rotation_and_logout(
         logout_resp.body
     );
 
-    let after_logout_me = env.app.handle_request(&req_auth("GET", "/api/auth/me", &token2)).await;
+    let after_logout_me = env.app.handle_request(&req_auth("GET", "/api/auth/me", &token3)).await;
     assert_eq!(
         after_logout_me.status, 401,
         "revoked JWT must be rejected after logout"
@@ -143,7 +188,6 @@ async fn auth_full_lifecycle_login_profile_password_refresh_rotation_and_logout(
 }
 
 #[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL (isolated PG + Redis)"]
 async fn admin_disabling_auth_register_blocks_new_registration_with_403() {
     let env = TestEnv::new().await;
     let sfx = unique_suffix();
@@ -156,35 +200,18 @@ async fn admin_disabling_auth_register_blocks_new_registration_with_403() {
         )
         .await;
 
-    // Disable auth_register via admin API switch
-    let toggle_off = env
-        .app
-        .handle_request(&req_auth_json(
-            "POST",
-            "/api/console/apis/toggle",
-            &admin_tok,
-            r#"{"key":"auth_register","enabled":false}"#,
-        ))
-        .await;
-    assert_eq!(toggle_off.status, 200, "toggle off failed: {}", toggle_off.body);
-
-    let blocked = env
-        .app
-        .handle_request(&HttpRequest::new("POST", "/api/auth/register").with_body(&format!(
-            r#"{{"username":"blocked_{sfx}","email":"blocked_{sfx}@local.test","password":"Pass#2026","verification_code":"000000"}}"#
-        )))
-        .await;
-    assert_eq!(blocked.status, 403, "expected 403 when auth_register disabled: {}", blocked.body);
-
-    // Restore switch so other tests are unaffected
-    let toggle_on = env
-        .app
-        .handle_request(&req_auth_json(
-            "POST",
-            "/api/console/apis/toggle",
-            &admin_tok,
-            r#"{"key":"auth_register","enabled":true}"#,
-        ))
-        .await;
-    assert_eq!(toggle_on.status, 200);
+    with_api_switch_disabled(&env, &admin_tok, "auth_register", || async {
+        let blocked = env
+            .app
+            .handle_request(&HttpRequest::new("POST", "/api/auth/register").with_body(&format!(
+                r#"{{"username":"blocked_{sfx}","email":"blocked_{sfx}@local.test","password":"Pass#2026","verification_code":"000000"}}"#
+            )))
+            .await;
+        assert_eq!(
+            blocked.status, 403,
+            "expected 403 when auth_register disabled: {}",
+            blocked.body
+        );
+    })
+    .await;
 }

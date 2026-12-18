@@ -81,10 +81,35 @@ jobs:
     if: always() && (needs.sync-from-gitee.result == 'success' || needs.sync-from-gitee.result == 'skipped')
     # Pin to ubuntu-24.04 (glibc 2.39) for forward compatibility with Debian 13 (glibc 2.41)
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: agent
+          POSTGRES_PASSWORD: agent_ci_test_password
+          POSTGRES_DB: agent_react_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       CC: clang-21
       CXX: clang++-21
       LIBCLANG_PATH: /usr/lib/llvm-21/lib
+      TEST_DATABASE_URL: postgres://agent:agent_ci_test_password@127.0.0.1:5432/agent_react_test
+      TEST_REDIS_URL: redis://127.0.0.1:6379/15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -145,8 +170,18 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Run workspace tests
-        run: cargo test --workspace --no-fail-fast
+      - name: Initialize isolated test PostgreSQL schema
+        run: |
+          sudo apt-get install -y --no-install-recommends postgresql-client
+          for f in deploy/migrations/*.sql; do
+            echo "Applying $f to agent_react_test..."
+            psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f" >/dev/null
+          done
+
+      - name: Run workspace unit & integration tests
+        run: |
+          cargo test --workspace --lib --no-fail-fast
+          cargo test -p gateway-server --test b1_auth_and_session --test b2_models_and_conversations --test b3_voice_pstn_console_updates -- --test-threads=1
 
       - name: Build release binaries
         run: cargo build --release --bin gateway-server --bin voice-media --bin pstn-bridge

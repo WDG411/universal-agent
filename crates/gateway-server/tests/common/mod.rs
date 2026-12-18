@@ -263,3 +263,64 @@ pub fn decrypt_sec02(priv_key: &rsa::RsaPrivateKey, envelope: &str) -> String {
     assert_eq!(reencrypted, ct, "AES-256-GCM auth tag mismatch");
     String::from_utf8(pt).expect("utf8 plaintext")
 }
+
+/// Unwind-safe RAII-style guard that disables an admin API switch for the duration of `body`
+/// and unconditionally re-enables it even if an assertion panics.
+pub async fn with_api_switch_disabled<F, Fut>(
+    env: &TestEnv,
+    admin_token: &str,
+    switch_key: &str,
+    body: F,
+) where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    use futures_util::FutureExt;
+
+    let off = env
+        .app
+        .handle_request(&req_auth_json(
+            "POST",
+            "/api/console/apis/toggle",
+            admin_token,
+            &format!(r#"{{"key":"{switch_key}","enabled":false}}"#),
+        ))
+        .await;
+    assert_eq!(
+        off.status, 200,
+        "failed to disable switch {switch_key}: {}",
+        off.body
+    );
+
+    let outcome = std::panic::AssertUnwindSafe(body()).catch_unwind().await;
+
+    let on = env
+        .app
+        .handle_request(&req_auth_json(
+            "POST",
+            "/api/console/apis/toggle",
+            admin_token,
+            &format!(r#"{{"key":"{switch_key}","enabled":true}}"#),
+        ))
+        .await;
+    assert_eq!(
+        on.status, 200,
+        "failed to restore switch {switch_key}: {}",
+        on.body
+    );
+
+    if let Err(payload) = outcome {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+/// Remove synthetic Android release rows created during integration tests.
+pub async fn cleanup_android_release(env: &TestEnv, version_code: i32) {
+    let _ = env
+        .pg
+        .execute_params(
+            "DELETE FROM system.app_releases WHERE platform = 'android' AND version_code = $1",
+            &[&version_code],
+        )
+        .await;
+}

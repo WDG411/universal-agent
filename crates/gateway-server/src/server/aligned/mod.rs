@@ -164,10 +164,22 @@ impl GatewayApp {
 
         let rotated: Result<(String, String), String> = if let Some(ref pg) = self.pg {
             let store = PgRefreshSessionStore::new(pg.clone());
-            store
-                .rotate_refresh_token(&old_hash, &new_hash, ttl)
-                .await
-                .map(|r| (r.session_id, r.user_id))
+            match store.rotate_refresh_token(&old_hash, &new_hash, ttl).await {
+                Ok(r) => Ok((r.session_id, r.user_id)),
+                Err(code) => {
+                    if code == "REFRESH_REUSED" {
+                        if let Some(revoked_sid) =
+                            store.lookup_session_id_by_token_hash(&old_hash).await
+                        {
+                            self.auth
+                                .session_store()
+                                .revoke_session(&revoked_sid, crate::crypto::unix_now_secs())
+                                .await;
+                        }
+                    }
+                    Err(code)
+                }
+            }
         } else {
             self.auth.rotate_redis_refresh_token(&old_hash, &new_hash, ttl).await
         };

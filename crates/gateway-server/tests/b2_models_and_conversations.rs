@@ -1,5 +1,5 @@
 //! B2 + B3 接缝：模型平台/SEC-02 加密回显/角色绑定，以及会话 CRUD、置顶不污染 updated_at、
-//! 默认标题来源与 Android `/api/chat-thread/*` 兼容路由真实 HTTP 集成测试。
+//! `/api/chat-thread/state` 完整响应体字段断言、HITL `/api/chat/resume` 校验与错误回滚真实 HTTP 集成测试。
 
 mod common;
 
@@ -10,7 +10,6 @@ use common::{
 use gateway_server::auth::Role;
 
 #[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL (isolated PG + Redis)"]
 async fn model_platform_crud_sec02_secret_roundtrip_and_role_binding() {
     let env = TestEnv::new().await;
     let sfx = unique_suffix();
@@ -113,7 +112,6 @@ async fn model_platform_crud_sec02_secret_roundtrip_and_role_binding() {
 }
 
 #[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL (isolated PG + Redis)"]
 async fn conversation_crud_pin_preserves_updated_at_and_android_aliases_work() {
     let env = TestEnv::new().await;
     let sfx = unique_suffix();
@@ -176,7 +174,7 @@ async fn conversation_crud_pin_preserves_updated_at_and_android_aliases_work() {
     assert_eq!(rename_resp.status, 200, "rename failed: {}", rename_resp.body);
     assert_eq!(parse_body(&rename_resp)["title"], "重命名会话");
 
-    // 4. Inspect state via Android compat endpoint /api/chat-thread/state
+    // 4. Inspect state via Android compat endpoint /api/chat-thread/state and assert full response contract
     let state_resp = env
         .app
         .handle_request(&req_auth(
@@ -186,8 +184,54 @@ async fn conversation_crud_pin_preserves_updated_at_and_android_aliases_work() {
         ))
         .await;
     assert_eq!(state_resp.status, 200, "thread state failed: {}", state_resp.body);
+    let state_json = parse_body(&state_resp);
+    assert_eq!(state_json["thread_id"], tid);
+    assert!(state_json["next_nodes"].is_array());
+    assert_eq!(state_json["values"]["status"], "idle");
+    assert_eq!(state_json["values"]["message_count"], 0);
+    assert_eq!(state_json["values"]["last_role"], "none");
+    assert!(state_json["values"]["visited_nodes"].is_array());
 
-    // 5. Delete conversation -> list no longer contains it
+    // 5. HITL resume validation negative cases (missing interrupt_id / invalid decision / non-existent interrupt)
+    let missing_id = env
+        .app
+        .handle_request(&req_auth_json(
+            "POST",
+            "/api/chat/resume",
+            &token,
+            r#"{"decision":{"action":"approve"}}"#,
+        ))
+        .await;
+    assert_eq!(missing_id.status, 400);
+
+    let bad_decision = env
+        .app
+        .handle_request(&req_auth_json(
+            "POST",
+            "/api/chat/resume",
+            &token,
+            r#"{"interrupt_id":"00000000-0000-0000-0000-000000000000","decision":{"action":"bogus"}}"#,
+        ))
+        .await;
+    assert_eq!(bad_decision.status, 400);
+
+    let missing_hitl = env
+        .app
+        .handle_request(&req_auth_json(
+            "POST",
+            "/api/chat/resume",
+            &token,
+            r#"{"interrupt_id":"00000000-0000-0000-0000-000000000000","decision":{"action":"approve"}}"#,
+        ))
+        .await;
+    assert!(
+        missing_hitl.status == 404 || missing_hitl.status == 400,
+        "non-existent interrupt must fail cleanly, got {} {}",
+        missing_hitl.status,
+        missing_hitl.body
+    );
+
+    // 6. Delete conversation -> list no longer contains it
     let del_resp = env
         .app
         .handle_request(&req_auth("DELETE", &format!("/api/conversations/{tid}"), &token))

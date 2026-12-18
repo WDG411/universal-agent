@@ -172,6 +172,23 @@ impl PgRefreshSessionStore {
         })
     }
 
+    /// Look up the `session_id` associated with `token_hash` (used to sync Redis session revocation on replay).
+    pub async fn lookup_session_id_by_token_hash(&self, token_hash: &str) -> Option<String> {
+        let bytes = token_hash_to_bytes(token_hash).ok()?;
+        let rows = self
+            .pg
+            .query_params(LOOKUP_REFRESH_TOKEN_SQL, &[&bytes])
+            .await
+            .ok()?;
+        let sid = rows.first()?.get_str("session_id");
+        let trimmed = sid.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+
     /// Revoke a single session (`identity.sessions.revoked_at = COALESCE(revoked_at, now())`).
     pub async fn revoke_session(&self, session_id: &str) -> Result<bool, String> {
         let sid = session_id.trim();

@@ -7,6 +7,9 @@ mod tools;
 mod turn_prep;
 mod voice_rpc;
 
+#[cfg(test)]
+mod chat_loop_tests;
+
 use crate::auth::AuthPrincipal;
 use crate::http::GatewayApp;
 use crate::json::json_string;

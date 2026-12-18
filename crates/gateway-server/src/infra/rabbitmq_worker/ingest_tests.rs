@@ -11,25 +11,38 @@ async fn test_extract_document_text_allows_plain_markdown() {
 
 #[tokio::test]
 async fn test_extract_document_text_rejects_binary_pdf_and_docx_without_mineru() {
-    if std::env::var("MINERU_API_URL")
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false)
-    {
-        return;
-    }
-    let pdf_err = extract_document_text(b"%PDF-1.7\n\xFF\xFE", "report.pdf", "application/pdf")
-        .await
-        .expect_err("pdf without mineru must error");
+    let pdf_err = extract_document_text_with_options(
+        b"%PDF-1.7\n\xFF\xFE",
+        "report.pdf",
+        "application/pdf",
+        None,
+        None,
+    )
+    .await
+    .expect_err("pdf without mineru must error");
     assert!(pdf_err.contains("MINERU_API_URL"));
 
-    let docx_err = extract_document_text(
+    let docx_err = extract_document_text_with_options(
         b"PK\x03\x04\x14\x00\x06\x00",
         "doc.docx",
         "docx",
+        Some("   "),
+        None,
     )
     .await
     .expect_err("docx without mineru must error");
     assert!(docx_err.contains("MINERU_API_URL"));
+
+    let no_token_err = extract_document_text_with_options(
+        b"%PDF-1.7\n\xFF\xFE",
+        "report.pdf",
+        "application/pdf",
+        Some("http://127.0.0.1:9/parse"),
+        None,
+    )
+    .await
+    .expect_err("pdf with mineru_url but missing personal token must error");
+    assert!(no_token_err.contains("未配置个人 MinerU Token"));
 }
 
 #[tokio::test]

@@ -433,26 +433,43 @@ async fn call_mineru_parse_api(
     Ok(plain.replace("\r\n", "\n"))
 }
 
-async fn extract_document_text_with_token(
+async fn extract_document_text_with_options(
     bytes: &[u8],
     file_name: &str,
     mime_type: &str,
+    mineru_url: Option<&str>,
     mineru_token: Option<&str>,
 ) -> Result<String, String> {
     if is_binary_document(bytes, file_name, mime_type) {
-        let mineru_url = std::env::var("MINERU_API_URL")
-            .ok()
-            .map(|s| s.trim().to_string())
+        let mineru_url = mineru_url
+            .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "PDF/Office 二进制解析需配置 MINERU_API_URL".to_string())?;
         let token = mineru_token
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "未配置个人 MinerU Token，请先在知识库设置中填写".to_string())?;
-        return call_mineru_parse_api(&mineru_url, bytes, file_name, mime_type, token).await;
+        return call_mineru_parse_api(mineru_url, bytes, file_name, mime_type, token).await;
     }
     let lossy = String::from_utf8_lossy(bytes);
     Ok(lossy.replace('\0', "").replace("\r\n", "\n"))
+}
+
+async fn extract_document_text_with_token(
+    bytes: &[u8],
+    file_name: &str,
+    mime_type: &str,
+    mineru_token: Option<&str>,
+) -> Result<String, String> {
+    let mineru_url = std::env::var("MINERU_API_URL").ok();
+    extract_document_text_with_options(
+        bytes,
+        file_name,
+        mime_type,
+        mineru_url.as_deref(),
+        mineru_token,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -461,7 +478,7 @@ pub(super) async fn extract_document_text(
     file_name: &str,
     mime_type: &str,
 ) -> Result<String, String> {
-    extract_document_text_with_token(bytes, file_name, mime_type, None).await
+    extract_document_text_with_options(bytes, file_name, mime_type, None, None).await
 }
 
 /// Chunks extracted document text according to the user/KB-configured strategy and window bounds.

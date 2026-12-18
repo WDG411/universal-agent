@@ -115,7 +115,8 @@ impl GatewayApp {
         };
         let id = json.get_str("id").unwrap_or("").trim();
         match delete_persona(pg, uid, id).await {
-            Ok(deleted) => HttpResponse::json(200, format!(r#"{{"ok":true,"deleted":{deleted}}}"#)),
+            Ok(true) => HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string()),
+            Ok(false) => HttpResponse::error(404, "NOT_FOUND", "分身档案不存在或无权删除"),
             Err(err) => HttpResponse::error(400, "PSTN_PERSONA_DELETE_FAILED", &err),
         }
     }
@@ -196,7 +197,8 @@ impl GatewayApp {
         };
         let id = json.get_str("id").unwrap_or("").trim();
         match delete_template(pg, uid, id).await {
-            Ok(deleted) => HttpResponse::json(200, format!(r#"{{"ok":true,"deleted":{deleted}}}"#)),
+            Ok(true) => HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string()),
+            Ok(false) => HttpResponse::error(404, "NOT_FOUND", "场景模板不存在或无权删除"),
             Err(err) => HttpResponse::error(400, "PSTN_TEMPLATE_DELETE_FAILED", &err),
         }
     }
@@ -281,7 +283,8 @@ impl GatewayApp {
         };
         let id = json.get_str("id").unwrap_or("").trim();
         match delete_contact(pg, uid, id).await {
-            Ok(deleted) => HttpResponse::json(200, format!(r#"{{"ok":true,"deleted":{deleted}}}"#)),
+            Ok(true) => HttpResponse::json(200, r#"{"ok":true,"deleted":true}"#.to_string()),
+            Ok(false) => HttpResponse::error(404, "NOT_FOUND", "联系人不存在或无权删除"),
             Err(err) => HttpResponse::error(400, "PSTN_CONTACT_DELETE_FAILED", &err),
         }
     }
